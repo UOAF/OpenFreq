@@ -33,6 +33,7 @@ public interface IPlaybackService
     void TuneFrequency(int frequencyKhz, Guid slotId);
     void UntuneFrequency(int frequencyKhz, Guid slotId);
     void SetSquelchLevel(int frequencyKhz, Guid slotId, float squelchLevel);
+    void SetNoiseFigure(int frequencyKhz, Guid slotId, double noiseFigureDb);
     void SetFrequencyVolume(int frequencyKhz, Guid slotId, float volume);
     void SetFrequencyPan(int frequencyKhz, Guid slotId, int pan);
 
@@ -88,6 +89,8 @@ public sealed class RadioPlaybackAdapter : IPlaybackService
     public void UntuneFrequency(int frequencyKhz, Guid slotId) => _inner.UntuneFrequency(frequencyKhz, slotId);
     public void SetSquelchLevel(int frequencyKhz, Guid slotId, float squelchLevel)
         => _inner.SetSquelchLevel(frequencyKhz, slotId, squelchLevel);
+    public void SetNoiseFigure(int frequencyKhz, Guid slotId, double noiseFigureDb)
+        => _inner.SetNoiseFigure(frequencyKhz, slotId, noiseFigureDb);
     public void SetFrequencyVolume(int frequencyKhz, Guid slotId, float volume)
         => _inner.SetFrequencyVolume(frequencyKhz, slotId, volume);
     public void SetFrequencyPan(int frequencyKhz, Guid slotId, int pan)

@@ -13,6 +13,8 @@ public class ConfigurationService(ILogger<ConfigurationService> logger) : IConfi
             Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory,
             "OpenFreq.Client.json");
 
+    private readonly Json.Json _json = new(logger);
+
     public async Task<AppConfiguration> LoadConfigurationAsync()
     {
         try
@@ -23,7 +25,7 @@ public class ConfigurationService(ILogger<ConfigurationService> logger) : IConfi
             }
 
             var json = await File.ReadAllTextAsync(ConfigFilePath);
-            return Json.Json.Instance.Deserialize<AppConfiguration>(json)
+            return _json.Deserialize<AppConfiguration>(json)
                    ?? new AppConfiguration();
         }
         catch (Exception ex)
@@ -37,7 +39,7 @@ public class ConfigurationService(ILogger<ConfigurationService> logger) : IConfi
     {
         try
         {
-            var json = Json.Json.Instance.Serialize(config);
+            var json = _json.Serialize(config);
             await File.WriteAllTextAsync(ConfigFilePath, json);
             logger.LogInformation("Saved configuration: {ConfigFilePath}", ConfigFilePath);
         }

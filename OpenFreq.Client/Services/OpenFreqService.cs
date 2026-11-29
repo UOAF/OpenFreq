@@ -56,7 +56,10 @@ public class OpenFreqService : IOpenFreqService
 
     private class TunedFrequencyData(RadioStationData radioStation)
     {
-        public RadioStationData RadioStation { get; set; } = radioStation;
+        public RadioStationData RadioStation { get; } = radioStation;
+
+        // Sends the preset's noise figure to this slot's receiver. Kept so that a leave can unsubscribe it.
+        public PropertyChangedEventHandler? PresetChanged { get; set; }
     }
 
     // Keyed by (frequencyKhz, slotId) so multiple radio sets can tune the same frequency independently.
@@ -668,7 +671,7 @@ public class OpenFreqService : IOpenFreqService
         await _client.DisconnectAsync();
         lock (_signalingLock)
         {
-            _tunedSlots.Clear();
+            ClearTunedSlots();
         }
 
         // Stop orphaned BASS streams before clearing the tracking dict.
@@ -687,6 +690,36 @@ public class OpenFreqService : IOpenFreqService
         StopMicCapture();
         OnStatusMessage("Disconnected from OpenFreq server");
         Status = IOpenFreqService.OpenFreqStatus.Disconnected;
+    }
+
+    /// <summary>
+    /// Send the noise figure of the slot's preset to its receiver now, and again each time its location
+    /// changes preset, until <see cref="StopFollowingPreset"/>.
+    /// </summary>
+    private void FollowPresetNoiseFigure(int frequencyKhz, Guid slotId, TunedFrequencyData tuned)
+    {
+        var station = tuned.RadioStation;
+        tuned.PresetChanged = (_, e) =>
+        {
+            if (e.PropertyName == nameof(RadioStationData.Preset)) SendNoiseFigure();
+        };
+        station.PropertyChanged += tuned.PresetChanged;
+        SendNoiseFigure();
+
+        void SendNoiseFigure() =>
+            _playbackService?.SetNoiseFigure(frequencyKhz, slotId, station.Preset.NoiseFigure_dB);
+    }
+
+    private static void StopFollowingPreset(TunedFrequencyData tuned)
+    {
+        if (tuned.PresetChanged != null) tuned.RadioStation.PropertyChanged -= tuned.PresetChanged;
+    }
+
+    /// <summary>Forget every tuned slot. Call this under <see cref="_signalingLock"/>.</summary>
+    private void ClearTunedSlots()
+    {
+        foreach (var tuned in _tunedSlots.Values) StopFollowingPreset(tuned);
+        _tunedSlots.Clear();
     }
 
     public bool IsFrequencyJoined(int frequencyKhz, Guid slotId)
@@ -738,9 +771,12 @@ public class OpenFreqService : IOpenFreqService
                 var isFirstSlot = !IsAnySlotTuned(frequencyKhz);
 
                 // Set up local audio state BEFORE sending the join to the server
-                _tunedSlots.TryAdd((frequencyKhz, slotId), new TunedFrequencyData(radioStationData));
+                var tuned = new TunedFrequencyData(radioStationData);
+                _tunedSlots.TryAdd((frequencyKhz, slotId), tuned);
                 SetOwnVoiceStation(radioStationData, onlyIfUnset: true);
                 _signalStrengthTracker.SetSquelchState(frequencyKhz, false);
+                // Before the tune, so that the slot's noise starts with this receiver's noise figure.
+                FollowPresetNoiseFigure(frequencyKhz, slotId, tuned);
                 _playbackService?.TuneFrequency(frequencyKhz, slotId);
 
                 if (isFirstSlot) serverJoin = _client.JoinFrequencyAsync(frequencyKhz);
@@ -795,9 +831,10 @@ public class OpenFreqService : IOpenFreqService
 
             // Nothing else to undo for a slot that never joined, or whose join was refused. Carrying on
             // could tell the server to leave a frequency we never joined.
-            wasTuned = _tunedSlots.TryRemove((frequencyKhz, slotId), out _);
+            wasTuned = _tunedSlots.TryRemove((frequencyKhz, slotId), out var tuned);
             if (wasTuned)
             {
+                StopFollowingPreset(tuned!);
                 _playbackService?.UntuneFrequency(frequencyKhz, slotId);
 
                 if (!IsAnySlotTuned(frequencyKhz))
@@ -1340,18 +1377,9 @@ public class OpenFreqService : IOpenFreqService
                 var position = GetOwnPosition(frequencyKhz, txSlotId) ?? new Vector3(0, 0, 0);
                 var velocity = GetOwnVelocity(frequencyKhz, txSlotId);
 
-                if (RadioStationPreset.IsVHF(frequencyKhz))
-                {
-                    frequenciesData.Add((frequencyKhz,
-                        radioStationData.RadioStation.Preset.TxPower_VHF_W, radioStationData.RadioStation.Ppm,
-                        position, velocity, radioStationData.RadioStation.Preset.AmbientNoiseType));
-                }
-                else
-                {
-                    frequenciesData.Add((frequencyKhz,
-                        radioStationData.RadioStation.Preset.TxPower_UHF_W, radioStationData.RadioStation.Ppm,
-                        position, velocity, radioStationData.RadioStation.Preset.AmbientNoiseType));
-                }
+                frequenciesData.Add((frequencyKhz,
+                    radioStationData.RadioStation.Preset.TxPower_W, radioStationData.RadioStation.Ppm,
+                    position, velocity, radioStationData.RadioStation.Preset.AmbientNoiseType));
             }
 
             _client?.SendAudio(audioData, frequenciesData, Apply3dAudioEffects);
@@ -1486,7 +1514,7 @@ public class OpenFreqService : IOpenFreqService
             lock (_signalingLock)
             {
                 ended = _transmissions.EndAll();
-                _tunedSlots.Clear();
+                ClearTunedSlots();
             }
 
             AfterTransmissionsEnded(ended);
@@ -1808,9 +1836,8 @@ public class OpenFreqService : IOpenFreqService
             return LastKnownOrDefaultAudioParams(cacheKey, frequencyTransmission.Khz);
         }
 
-        var receiverSensitivityDb = RadioStationPreset.IsVHF(frequencyTransmission.Khz)
-            ? receiverData.RadioStation.Preset.RxSensitivity_VHF_dBm
-            : receiverData.RadioStation.Preset.RxSensitivity_UHF_dBm;
+        var noiseFloorDbm = ExternalNoise.NoiseFloorDbm(frequencyTransmission.Khz,
+            receiverData.RadioStation.Preset.NoiseFigure_dB);
 
         AudioParams audioParams;
         // The ground height under each end, for the RX line of a new talk-spurt
@@ -1824,7 +1851,7 @@ public class OpenFreqService : IOpenFreqService
                 frequencyTransmission.Position.X, frequencyTransmission.Position.Y, frequencyTransmission.Position.Z,
                 ownPosition.X, ownPosition.Y, ownPosition.Z,
                 frequencyTransmission.Khz, (float)frequencyTransmission.Ppm,
-                frequencyTransmission.TxPowerWatts, receiverSensitivityDb,
+                frequencyTransmission.TxPowerWatts, noiseFloorDbm,
                 txAltitudeIsMSL: true, rxAltitudeIsMSL: true,
                 txVelocity: frequencyTransmission.Velocity?.ToTuple(),
                 rxVelocity: ownVelocity?.ToTuple()
@@ -1844,7 +1871,7 @@ public class OpenFreqService : IOpenFreqService
             if (cached is not { Rejected: true })
             {
                 LogNonFiniteAudioParams(peerId, frequencyTransmission, ownPosition, ownVelocity,
-                    receiverSensitivityDb, audioParams);
+                    noiseFloorDbm, audioParams);
             }
 
             var lastGood = LastKnownOrDefaultAudioParams(cacheKey, frequencyTransmission.Khz);
@@ -1866,7 +1893,8 @@ public class OpenFreqService : IOpenFreqService
         };
 
         if (newTalkspurt)
-            LogTalkspurtSignal(peerId, peerName, frequencyTransmission, ownPosition, groundMeters, audioParams);
+            LogTalkspurtSignal(peerId, peerName, frequencyTransmission, ownPosition, groundMeters, noiseFloorDbm,
+                audioParams);
 
 #if DEBUG
         _logger.LogDebug("Calculated audio params {AudioParams}", audioParams);
@@ -1877,7 +1905,7 @@ public class OpenFreqService : IOpenFreqService
 
     /// <summary>
     /// One line per incoming talk-spurt with the RF budget that decided whether it was audible:
-    /// received level, SNR, and the two dominant loss terms. Terrain diffraction is altitude-gated,
+    /// received level, noise floor, SNR, and the two dominant loss terms. Terrain diffraction is altitude-gated,
     /// so the range and both MSL altitudes are what make a tester's log bucketable after the fact.
     /// The talker's name and the game time let it be matched to PTT lines and in-game recordings.
     /// The water reflection gain and the ground height under each end show what the physics saw of the terrain.
@@ -1885,8 +1913,9 @@ public class OpenFreqService : IOpenFreqService
     /// Counterpart to <see cref="LogTalkspurtLevel"/> on the send side.
     /// </summary>
     /// <param name="groundMeters">The terrain height under the transmitter and the receiver</param>
+    /// <param name="noiseFloorDbm">The receiver's noise floor, which the SNR is measured against</param>
     private void LogTalkspurtSignal(string peerId, string? peerName, FrequencyTransmission tx, Vector3 rxPosition,
-        (double Tx, double Rx) groundMeters, AudioParams audioParams)
+        (double Tx, double Rx) groundMeters, double noiseFloorDbm, AudioParams audioParams)
     {
         // Both positions are MSL - that is how they go into CalculateAudioParams above.
         var dx = rxPosition.X - tx.Position!.X;
@@ -1896,11 +1925,11 @@ public class OpenFreqService : IOpenFreqService
 
         _logger.LogInformation(
             "RX {FreqMhz:F3} MHz from {PeerName} ({PeerId}){GameTimeSuffix}: " +
-            "{ReceivedDb:F1} dBm, SNR {SnrDb:F1} dB, " +
+            "{ReceivedDb:F1} dBm, noise floor {NoiseFloorDbm:F1} dBm, SNR {SnrDb:F1} dB, " +
             "FSPL {FsplDb:F1} dB, terrain {TerrainDb:F1} dB, water reflection {WaterReflection}, " +
             "{RangeKm:F1} km, tx {TxAlt:F0} m / rx {RxAlt:F0} m MSL, ground tx {TxGround:F0} m / rx {RxGround:F0} m",
             tx.Khz / 1000.0, peerName ?? "Unnamed", peerId, GameClock.LogSuffix(GameTimeSeconds()),
-            audioParams.ReceivedDb, audioParams.ReceivedSnrDb,
+            audioParams.ReceivedDb, noiseFloorDbm, audioParams.ReceivedSnrDb,
             audioParams.FreeSpaceLossDb, audioParams.TerrainLossDb,
             audioParams.WaterReflectionDb is { } waterDb ? waterDb.ToString("F1", CultureInfo.InvariantCulture) + " dB" : "none",
             rangeKm, tx.Position.Z, rxPosition.Z, groundMeters.Tx, groundMeters.Rx);
@@ -1916,7 +1945,7 @@ public class OpenFreqService : IOpenFreqService
     /// the calculation, so the geometry can be replayed.
     /// </summary>
     private void LogNonFiniteAudioParams(string peerId, FrequencyTransmission tx, Vector3 rxPosition,
-        Vector3? rxVelocity, double rxSensitivityDbm, AudioParams p)
+        Vector3? rxVelocity, double noiseFloorDbm, AudioParams p)
     {
         _logger.LogError(
             "Rejected non-finite audio params for {FreqMhz:F3} MHz from {PeerId}, keeping the last good ones: " +
@@ -1924,10 +1953,10 @@ public class OpenFreqService : IOpenFreqService
             "TerrainLossDb {TerrainLossDb}, WaterReflectionDb {WaterReflectionDb}, TuneOffsetPPM {TuneOffsetPpm}. " +
             "Inputs: tx position {TxPosition} m, tx velocity {TxVelocity} m/s, " +
             "{TxPowerWatts} W, {Ppm} ppm; rx position {RxPosition} m, rx velocity {RxVelocity} m/s, " +
-            "rx sensitivity {RxSensitivityDbm} dBm",
+            "noise floor {NoiseFloorDbm} dBm",
             tx.Khz / 1000.0, peerId, p.ReceivedDb, p.ReceivedSnrDb, p.FreeSpaceLossDb, p.TerrainLossDb,
             p.WaterReflectionDb, p.TuneOffsetPPM,
-            tx.Position, tx.Velocity, tx.TxPowerWatts, tx.Ppm, rxPosition, rxVelocity, rxSensitivityDbm);
+            tx.Position, tx.Velocity, tx.TxPowerWatts, tx.Ppm, rxPosition, rxVelocity, noiseFloorDbm);
     }
 
     // Last computed physics params for this source+freq, ignoring the cache freshness.

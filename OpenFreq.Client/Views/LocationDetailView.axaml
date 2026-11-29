@@ -231,20 +231,16 @@
                                   IsVisible="{Binding RadioStationData.Preset, Converter={x:Static ObjectConverters.IsNotNull}}"
                                   IsExpanded="False">
                             <Grid ColumnDefinitions="*,*"
-                                  RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto"
+                                  RowDefinitions="Auto,Auto,Auto,Auto"
                                   ColumnSpacing="12" RowSpacing="8" Margin="8">
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="VHF TX Power" Classes="Caption" />
-                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding RadioStationData.Preset.TxPower_VHF_W, StringFormat='{}{0:F1} W'}" Classes="Body2" />
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="UHF TX Power" Classes="Caption" />
-                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RadioStationData.Preset.TxPower_UHF_W, StringFormat='{}{0:F1} W'}" Classes="Body2" />
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Antenna Height" Classes="Caption" />
-                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding RadioStationData.Preset.AntennaElevation_m, StringFormat='{}{0:F1} m'}" Classes="Body2" />
-                                <TextBlock Grid.Row="3" Grid.Column="0" Text="VHF RX Sensitivity" Classes="Caption" />
-                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding RadioStationData.Preset.RxSensitivity_VHF_dBm, StringFormat='{}{0:F1} dBm'}" Classes="Body2" />
-                                <TextBlock Grid.Row="4" Grid.Column="0" Text="UHF RX Sensitivity" Classes="Caption" />
-                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding RadioStationData.Preset.RxSensitivity_UHF_dBm, StringFormat='{}{0:F1} dBm'}" Classes="Body2" />
-                                <TextBlock Grid.Row="5" Grid.Column="0" Text="Min / Max Frequency Drift" Classes="Caption" />
-                                <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal">
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="TX Power" Classes="Caption" />
+                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding RadioStationData.Preset.TxPower_W, StringFormat='{}{0:F1} W'}" Classes="Body2" />
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Antenna Height" Classes="Caption" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding RadioStationData.Preset.AntennaElevation_m, StringFormat='{}{0:F1} m'}" Classes="Body2" />
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Noise Figure" Classes="Caption" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding RadioStationData.Preset.NoiseFigure_dB, StringFormat='{}{0:F1} dB'}" Classes="Body2" />
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Min / Max Frequency Drift" Classes="Caption" />
+                                <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal">
                                     <TextBlock Text="{Binding RadioStationData.Preset.MinPpm, StringFormat='{}{0:F1} PPM / '}" Classes="Body2" />
                                     <TextBlock Text="{Binding RadioStationData.Preset.MaxPpm, StringFormat='{}{0:F1} PPM'}" Classes="Body2" />
                                 </StackPanel>

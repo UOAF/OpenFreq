@@ -192,7 +192,7 @@ OpenFreq reads the BMS shared memory. It tracks:
 
 Frequency changes in the cockpit are reflected instantly in OpenFreq. When a radio is switched off or tuned to the parking frequency (9999 kHz) the channel is disconnected automatically.
 
-> **Note:** For F-16 and F-15, OpenFreq automatically selects the correct radio hardware preset (transmit power, receiver sensitivity, noise SFX) for that airframe. For all other aircraft it uses a generic preset.
+> **Note:** For F-16 and F-15, OpenFreq automatically selects the correct radio hardware preset (transmit power, receiver noise figure, noise SFX) for that airframe. For all other aircraft it uses a generic preset.
 
 ### Lobby Mode / Game Mode
 
@@ -258,7 +258,7 @@ A **Location** represents a physical radio station (e.g. a GCI radar site, AWACS
 
 - **Name** - shown to other clients
 - **Latitude / Longitude / Altitude (ft)** - determines RF line-of-sight and propagation
-- **Radio Station Preset** - hardware preset affecting transmit power and receiver sensitivity (e.g. AWACS, ground station)
+- **Radio Station Preset** - hardware preset affecting transmit power and receiver noise figure (e.g. AWACS, ground station)
 - **Channels** - the frequencies this location monitors
 
 ![](handbook_screens/client_gci_mode_location_setup.png)

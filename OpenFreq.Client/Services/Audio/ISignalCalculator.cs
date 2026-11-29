@@ -17,7 +17,7 @@ public interface ISignalCalculator : IDisposable
         int frequencyKhz,
         float ppm = 0.0f,
         double txPowerWatts = 10.0,
-        double? receiverSensitivityDbm = null,
+        double? noiseFloorDbm = null,
         bool includeTerrainProfile = false,
         bool txAltitudeIsMSL = false,
         bool rxAltitudeIsMSL = false,
@@ -51,14 +51,14 @@ public sealed class TerrainSignalCalculator : ISignalCalculator
         int frequencyKhz,
         float ppm = 0.0f,
         double txPowerWatts = 10.0,
-        double? receiverSensitivityDbm = null,
+        double? noiseFloorDbm = null,
         bool includeTerrainProfile = false,
         bool txAltitudeIsMSL = false,
         bool rxAltitudeIsMSL = false,
         (double x, double y, double z)? txVelocity = null,
         (double x, double y, double z)? rxVelocity = null)
         => _sim.CalculateAudioParams(txX, txY, txAlt, rxX, rxY, rxAlt, frequencyKhz, ppm, txPowerWatts,
-            receiverSensitivityDbm, includeTerrainProfile, txAltitudeIsMSL, rxAltitudeIsMSL, txVelocity, rxVelocity);
+            noiseFloorDbm, includeTerrainProfile, txAltitudeIsMSL, rxAltitudeIsMSL, txVelocity, rxVelocity);
     public double SampleElevation(double xMeters, double yMeters) => _sim.SampleElevation(xMeters, yMeters);
 
     public void Dispose() => _terrain.Dispose();
