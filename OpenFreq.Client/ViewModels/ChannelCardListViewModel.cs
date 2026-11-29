@@ -223,28 +223,15 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private static float ComputeGainFromBmsVolume(int rawVolume)
-    {
-        // BMS knob: 0 = loudest, 10000 = mute (inverted scale).
-        const double dxMin = 0f;
-        const double dxMax = 10000f;
-
-        const double dbMin = -40f;
-        const double dbMax = 6f;
-
-        double clampedDx = Math.Clamp(rawVolume, dxMin, dxMax);
-        double t = (dxMax - clampedDx) / (dxMax - dxMin);
-        double db = dbMin + t * (dbMax - dbMin);
-        return (float)Math.Pow(10.0, db / 20.0);
-    }
-
     private void OnRadioVolumeChanged(object? sender, RadioVolumeChangedEventArgs e)
     {
         if (_settings.ModeIsGci || FalconLocation == null) return;
 
         _logger.LogDebug($"VOLUME {e.OldVolume} -> {e.NewVolume}");
 
-        var gain = ComputeGainFromBmsVolume(e.NewVolume);
+        var radioChannel = _falconRadioSharedMemoryService.GetRadioChannel(e.RadioType);
+        if (radioChannel == null) return;
+        var gain = BmsVolume.Gain(radioChannel.KnobVolume);
 
         // REMOVE ME WHEN UHF/VHF LOUDNESS BUG FIXED
         LogBmsVolumeDiagnostics("knob change");
@@ -297,9 +284,8 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
         foreach (var type in Enum.GetValues<RadioType>())
         {
             var radioChannel = _falconRadioSharedMemoryService.GetRadioChannel(type);
-            // BMS scales RxVolume from 0, the loudest, to 10000, the quietest.
             if (radioChannel == null) continue;
-            var gain = ComputeGainFromBmsVolume(radioChannel.RxVolume);
+            var gain = BmsVolume.Gain(radioChannel.KnobVolume);
             foreach (var channel in FalconLocation.Channels.Where(c => c.BmsRadioType == type).ToList())
             {
                 _openFreqService.SetVolume(channel.FrequencyKhz, channel.Id, gain);
@@ -310,7 +296,8 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Diagnostic for the COM1/COM2 volume-mismatch issue: logs every BMS radio's raw RxVolume and the gain it maps to
+    /// Diagnostic for the COM1/COM2 volume-mismatch issue: logs every BMS radio's raw RxVolume, its knob value, and
+    /// the gain it maps to
     /// </summary>
     private void LogBmsVolumeDiagnostics(string trigger)
     {
@@ -321,9 +308,12 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
         {
             var radioChannel = _falconRadioSharedMemoryService.GetRadioChannel(type);
             if (radioChannel == null) continue;
-            var gain = ComputeGainFromBmsVolume(radioChannel.RxVolume);
-            parts.Add($"{type} raw={radioChannel.RxVolume} gain={gain:F3}");
+            var gain = BmsVolume.Gain(radioChannel.KnobVolume);
+            parts.Add($"{type} raw={radioChannel.RxVolume} knob={radioChannel.KnobVolume} gain={gain:F3}");
         }
+
+        var is3d = _falconRadioSharedMemoryService.ConnectionParameters?.FlightMode == true;
+        parts.Add($"intercom={_falconRadioSharedMemoryService.IntercomVolume} ({(is3d ? "3D" : "UI")})");
 
         var signature = string.Join(" | ", parts);
         if (signature == _lastVolumeDiagSignature) return;
@@ -574,9 +564,9 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
                     // volume that slot last had (default 0 dB) until the knob moves.
                     if (shouldJoin)
                     {
-                        var rxVolume = _falconRadioSharedMemoryService.GetRadioChannel(radioType)?.RxVolume
-                                       ?? radio.RxVolume;
-                        _openFreqService.SetVolume(frequencyKhz, card.Id, ComputeGainFromBmsVolume(rxVolume));
+                        var knobVolume = _falconRadioSharedMemoryService.GetRadioChannel(radioType)?.KnobVolume
+                                         ?? radio.KnobVolume;
+                        _openFreqService.SetVolume(frequencyKhz, card.Id, BmsVolume.Gain(knobVolume));
                     }
 
                     if (oldFrequencyKhz != frequencyKhz || wasJoined != shouldJoin)

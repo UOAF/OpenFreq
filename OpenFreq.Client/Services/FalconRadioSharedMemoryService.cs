@@ -53,6 +53,7 @@ public class FalconRadioSharedMemoryService : IFalconRadioSharedMemoryService
     private string? _logbookName;
     private readonly Dictionary<RadioType, RadioChannel> _radioChannels = new();
     private ConnectionParameters? _connectionParameters;
+    private int? _intercomVolume;
 
     private bool _initialReadDone = false;
 
@@ -103,6 +104,14 @@ public class FalconRadioSharedMemoryService : IFalconRadioSharedMemoryService
         get
         {
             lock (_dataLock) return _connectionParameters?.Clone();
+        }
+    }
+
+    public int? IntercomVolume
+    {
+        get
+        {
+            lock (_dataLock) return _intercomVolume;
         }
     }
 
@@ -521,6 +530,7 @@ public class FalconRadioSharedMemoryService : IFalconRadioSharedMemoryService
         {
             _initialReadDone = false;
             _connectionParameters = null;
+            _intercomVolume = null;
             _logbookName = null;
         }
     }
@@ -538,11 +548,15 @@ public class FalconRadioSharedMemoryService : IFalconRadioSharedMemoryService
             // Read connection parameters
             var connParams = RadioControlParser.ParseConnectionParameters(_lpRccBaseAddress);
 
+            var intercomVolume = RadioControlParser.ParseIntercomVolume(_lpRccBaseAddress);
+
             // Read all radio channels
             var channels = new Dictionary<RadioType, RadioChannel>();
             foreach (RadioType radioType in Enum.GetValues<RadioType>())
             {
-                channels[radioType] = RadioControlParser.ParseRadioChannel(_lpRccBaseAddress, radioType);
+                var channel = RadioControlParser.ParseRadioChannel(_lpRccBaseAddress, radioType);
+                channel.KnobVolume = BmsVolume.RadioKnobValue(channel.RxVolume, intercomVolume, connParams.FlightMode);
+                channels[radioType] = channel;
             }
 
             // Update state and detect changes. Events are raised only after the lock is released: subscribers take
@@ -608,6 +622,7 @@ public class FalconRadioSharedMemoryService : IFalconRadioSharedMemoryService
                 }
 
                 _connectionParameters = connParams;
+                _intercomVolume = intercomVolume;
 
                 if (!_initialReadDone)
                 {
@@ -639,7 +654,8 @@ public class FalconRadioSharedMemoryService : IFalconRadioSharedMemoryService
             pendingEvents.Add(() => Raise(FrequencyChanged, args));
         }
 
-        if (oldChannel.RxVolume != newChannel.RxVolume)
+        // The knob volume can change alone, when the intercom volume or the 3D state changes.
+        if (oldChannel.RxVolume != newChannel.RxVolume || oldChannel.KnobVolume != newChannel.KnobVolume)
         {
             var args = new RadioVolumeChangedEventArgs(radioType, oldChannel.RxVolume, newChannel.RxVolume);
             pendingEvents.Add(() => Raise(VolumeChanged, args));
@@ -782,6 +798,7 @@ public class FalconRadioSharedMemoryService : IFalconRadioSharedMemoryService
     }
 
     public ConnectionParameters? ConnectionParameters { get; }
+    public int? IntercomVolume { get; }
     public ClientStatusFlags GetClientStatus()
     {
         throw new NotImplementedException();

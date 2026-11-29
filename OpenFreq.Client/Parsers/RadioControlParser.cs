@@ -83,6 +83,12 @@ public static class RadioControlParser
     }
 
     /// <summary>
+    /// Reads the intercom volume, which BMS writes only in 3D. See <see cref="BmsVolume.RadioKnobValue"/>.
+    /// </summary>
+    public static int ParseIntercomVolume(IntPtr baseAddress) =>
+        baseAddress == IntPtr.Zero ? 0 : Marshal.ReadInt32(baseAddress, OFFSET_DEVICES);
+
+    /// <summary>
     /// Reads only a radio's PTT flag, so PTT can be polled faster than the rest of the RCC data.
     /// </summary>
     public static bool ParsePttDepressed(IntPtr baseAddress, RadioType radioType) =>

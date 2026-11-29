@@ -15,6 +15,9 @@ public interface IFalconRadioSharedMemoryService : IDisposable, ILifecycleServic
     RadioChannel? GetRadioChannel(RadioType radioType);
     ConnectionParameters? ConnectionParameters { get; }
 
+    // The RCC intercom volume, see BmsVolume.RadioKnobValue. Null until the first RCC read.
+    int? IntercomVolume { get; }
+
     // Client status management
     ClientStatusFlags GetClientStatus();
     void SetClientStatus(ClientStatusFlags flags);

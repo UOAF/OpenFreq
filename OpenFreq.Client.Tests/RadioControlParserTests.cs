@@ -6,15 +6,19 @@ using FalconRadioService.Parsers;
 namespace OpenFreq.Client.Tests;
 
 /// <summary>
-/// Tests for reading PTT from RCC shared memory, against a zeroed buffer laid out like BMS's RadioClientControl.
+/// Tests for reading RCC shared memory, against a zeroed buffer laid out like BMS's RadioClientControl.
 /// </summary>
 public sealed class RadioControlParserTests : IDisposable
 {
-    // Up to the end of mRadios: port (4) + address, password, nickname (3 x 64) + RadioChannel (3 x 12).
-    private const int RccPrefixSize = 232;
+    // Up to the end of mDevices: port (4) + address, password, nickname (3 x 64) + RadioChannel (3 x 12)
+    // + 5 flags + 3 padding bytes + RadioDevice (4).
+    private const int RccPrefixSize = 244;
 
     // mRadios[1].mPttDepressed: mRadios starts at 196, and mPttDepressed is 8 bytes into a 12-byte RadioChannel.
     private const int Radio2PttOffset = 196 + 12 + 8;
+
+    // mDevices[0].mIcVolume
+    private const int IntercomVolumeOffset = 240;
 
     private readonly IntPtr _rcc = Marshal.AllocHGlobal(RccPrefixSize);
 
@@ -34,5 +38,13 @@ public sealed class RadioControlParserTests : IDisposable
         Assert.True(RadioControlParser.ParseRadioChannel(_rcc, RadioType.Radio2).PttDepressed);
         Assert.False(RadioControlParser.ParsePttDepressed(_rcc, RadioType.Radio1));
         Assert.False(RadioControlParser.ParsePttDepressed(_rcc, RadioType.Guard));
+    }
+
+    [Fact]
+    public void IntercomVolume_IsReadFromTheFirstDevice()
+    {
+        Marshal.WriteInt32(_rcc, IntercomVolumeOffset, 1304);
+
+        Assert.Equal(1304, RadioControlParser.ParseIntercomVolume(_rcc));
     }
 }
