@@ -1,6 +1,8 @@
 ## Notes for the next release
 
-- Now finds the BMS "flattening" files and separate water map
-  from the theater definition files for terrain analysis.
+- Reworked the noise model based on ITU-R P.372-18 and other sources.
+  The newer (and hopefully more accurate) model gives radios 2-4x longer range when unobstructed.
+  Fighter to AWACS comms should mostly be limited by the horizon now.
 
-- Add UTC time for all log entries.
+- Switch to bilinear terrain sampling to match BMS visuals
+  and slightly increase accuracy.
