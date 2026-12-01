@@ -165,6 +165,7 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         _openFreqService.AudioPlaybackErrorOccurred += OnAudioErrorOccurred;
         _openFreqService.RecordingStateChanged += OnRecordingStateChanged;
         _audioService.AudioDeviceErrorOccurred += OnAudioErrorOccurred;
+        _acmiClientService.ConnectionStatusChanged += OnTacviewConnectionStatusChanged;
 
         // Falcon Radio Shared Memory
         _falconRadioSharedMemoryService.ConnectionParametersChanged +=
@@ -656,7 +657,6 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
 
                 if (!string.IsNullOrEmpty(Settings.TacviewServerAddress))
                 {
-                    _acmiClientService.ConnectionStatusChanged += OnTacviewConnectionStatusChanged;
                     await _acmiClientService.ConnectAsync(Settings.TacviewServerAddress,
                         Settings.TacviewServerPassword);
                 }
@@ -715,6 +715,9 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
     {
         try
         {
+            // The ACMI loop keeps retrying after the OpenFreq server connection is lost, so always stop it.
+            await _acmiClientService.DisconnectAsync();
+
             // Gracefully handle if already disconnected
             if (!_openFreqService.IsConnected)
             {
@@ -722,14 +725,6 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
             }
 
             await _openFreqService.DisconnectAsync();
-
-            if (_acmiClientService.Status == AcmiConnectionStatus.Connected ||
-                _acmiClientService.Status == AcmiConnectionStatus.Connecting)
-            {
-                await _acmiClientService.DisconnectAsync();
-            }
-
-            _acmiClientService.CancelConnectionAttempts();
             ClearError();
         }
         catch (Exception ex)
@@ -1137,6 +1132,7 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         _openFreqService.AudioPlaybackErrorOccurred -= OnAudioErrorOccurred;
         _openFreqService.RecordingStateChanged -= OnRecordingStateChanged;
         _audioService.AudioDeviceErrorOccurred -= OnAudioErrorOccurred;
+        _acmiClientService.ConnectionStatusChanged -= OnTacviewConnectionStatusChanged;
         _ivcMonitorService.IvcStatusChanged -= OnIvcStatusChanged;
         _falconSharedMemoryService.StateChanged -= OnFalconSharedMemoryStateChanged;
         LobbyPeerList.CollectionChanged -= OnLobbyPeerListChanged;

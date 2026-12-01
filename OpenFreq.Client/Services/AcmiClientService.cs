@@ -24,15 +24,18 @@ public class AcmiClientService : IAcmiClientService
     private readonly ILogger<AcmiClientService> _logger;
     private readonly ConcurrentDictionary<string, AcmiAircraft> _trackedAircraft = new();
 
-    private TcpClient? _client;
-    private NetworkStream? _stream;
+    // Connect and disconnect calls come from more than one thread.
+    // Each call replaces _cts and _receiveTask in one step under this lock.
+    private readonly Lock _loopLock = new();
+
+    // Cancels the connection loop in _receiveTask. Null after a disconnect.
     private CancellationTokenSource? _cts;
+
+    // The last connection loop or disconnect. The next one waits for it to end, so only one loop runs at a time.
     private Task? _receiveTask;
 
-    private string _serverAddress = string.Empty;
-    private int _serverPort;
-    private string _password = string.Empty;
-    private int _maxRetries = 3;
+    // Internal so that tests can use a short delay.
+    internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(5);
 
     private DateTime _referenceTime = DateTime.UnixEpoch;
     private double _relativeTime;
@@ -99,15 +102,9 @@ public class AcmiClientService : IAcmiClientService
         _logger = logger;
     }
 
-    /// <summary>Connects to the ACMI server</summary>
-    public async Task<bool> ConnectAsync(string connectionString, string password = "", int maxRetries = -1)
+    /// <summary>Connects to the ACMI server. Stops the connection loop that runs, if there is one.</summary>
+    public Task<bool> ConnectAsync(string connectionString, string password = "", int maxRetries = -1)
     {
-        if (Status == AcmiConnectionStatus.Connected || Status == AcmiConnectionStatus.Connecting)
-        {
-            _logger.LogWarning("Already connected or connecting");
-            return false;
-        }
-
         (string ipAddress, int port) ipPort;
         try
         {
@@ -121,83 +118,63 @@ public class AcmiClientService : IAcmiClientService
         _logger.LogInformation("Resolved ACMI server address \"{Address}\" to {IpAddress}, port {Port}",
             connectionString, ipPort.ipAddress, ipPort.port);
 
-        _serverAddress = ipPort.ipAddress;
-        _serverPort = ipPort.port;
-        _password = string.IsNullOrEmpty(password) ? "0" : password;
-        _maxRetries = maxRetries;
+        string handshakePassword = string.IsNullOrEmpty(password) ? "0" : password;
+        var cts = new CancellationTokenSource();
+        var token = cts.Token;
 
-        _cts = new CancellationTokenSource();
-        _receiveTask = Task.Run(() => ConnectionLoopAsync(_cts.Token));
-
-        return true;
-    }
-
-    public void CancelConnectionAttempts()
-    {
-        try
+        lock (_loopLock)
         {
-            _cts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // CTS already disposed, ignore
+            var previousCts = _cts;
+            var previousTask = _receiveTask;
+            if (previousCts != null && previousTask is { IsCompleted: false })
+                _logger.LogInformation("Stopping the running ACMI connection loop before connecting again");
+
+            previousCts?.Cancel();
+            _cts = cts;
+            _receiveTask = Task.Run(async () =>
+            {
+                await StopAsync(previousTask, previousCts);
+                await ConnectionLoopAsync(ipPort.ipAddress, ipPort.port, handshakePassword, maxRetries, token);
+            });
         }
 
-        Status = AcmiConnectionStatus.Disconnected;
-        RaiseConnectionStatusChanged(AcmiConnectionStatus.Disconnected, "Disconnected");
+        return Task.FromResult(true);
     }
 
     /// <summary>Disconnects from the ACMI server</summary>
-    public async Task DisconnectAsync()
+    public Task DisconnectAsync()
     {
-        // Cancel the token source if it exists and hasn't been disposed
-        try
+        lock (_loopLock)
         {
-            _cts?.Cancel();
+            var previousCts = _cts;
+            var previousTask = _receiveTask;
+            previousCts?.Cancel();
+            _cts = null;
+            // Run outside the lock, because the status change raises events.
+            _receiveTask = Task.Run(async () =>
+            {
+                await StopAsync(previousTask, previousCts);
+                ResetGameTime();
+                Status = AcmiConnectionStatus.Disconnected;
+                RaiseConnectionStatusChanged(AcmiConnectionStatus.Disconnected, "Disconnected");
+            });
+            return _receiveTask;
         }
-        catch (ObjectDisposedException)
+    }
+
+    /// <summary>
+    /// Waits for a cancelled loop or a disconnect to end, then disposes the loop's token source.
+    /// </summary>
+    private async Task StopAsync(Task? task, CancellationTokenSource? cts)
+    {
+        if (task != null)
         {
-            // CTS already disposed, ignore
+            await task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (task.Exception != null)
+                _logger.LogError(task.Exception, "ACMI connection loop failed");
         }
 
-        // Wait for receive task to complete before disposing resources
-        if (_receiveTask != null)
-        {
-            try
-            {
-                // Give the task a reasonable timeout to finish gracefully
-                await _receiveTask.WaitAsync(TimeSpan.FromMilliseconds(500));
-            }
-            catch (TimeoutException)
-            {
-                _logger.LogWarning("Receive task did not complete within timeout during disconnect");
-            }
-
-#pragma warning disable RCS1075
-            catch (Exception)
-            {
-                // Task may have thrown during cancellation, which is expected
-            }
-#pragma warning restore RCS1075
-        }
-
-        // Now safe to dispose resources since background task has stopped
-        _stream?.Dispose();
-        _client?.Dispose();
-        var ctsToDispose = _cts;
-        _cts = null;
-        ctsToDispose?.Dispose();
-
-        _stream = null;
-        _client = null;
-        _receiveTask = null;
-
-        // Clear persistent buffer to avoid data leaking between connections
-        _persistentBuffer.Clear();
-        ResetGameTime();
-
-        Status = AcmiConnectionStatus.Disconnected;
-        RaiseConnectionStatusChanged(AcmiConnectionStatus.Disconnected, "Disconnected");
+        cts?.Dispose();
     }
 
 
@@ -225,10 +202,10 @@ public class AcmiClientService : IAcmiClientService
         _trackedAircraft.TryAdd(objectId, new AcmiAircraft { ObjectId = objectId });
     }
 
-    private async Task ConnectionLoopAsync(CancellationToken cancellationToken)
+    private async Task ConnectionLoopAsync(string ipAddress, int port, string password, int maxRetries,
+        CancellationToken cancellationToken)
     {
         int retryCount = 0;
-        const int retryDelaySeconds = 5;
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -238,18 +215,20 @@ public class AcmiClientService : IAcmiClientService
                 RaiseConnectionStatusChanged(AcmiConnectionStatus.Connecting,
                     $"Connecting (attempt {retryCount + 1})");
 
-                _logger.LogInformation("Connecting to {Address}:{Port}", _serverAddress, _serverPort);
+                _logger.LogInformation("Connecting to {Address}:{Port}", ipAddress, port);
 
-                _client = new TcpClient();
-                await _client.ConnectAsync(_serverAddress, _serverPort, cancellationToken);
-                _stream = _client.GetStream();
+                using var client = new TcpClient();
+                await client.ConnectAsync(ipAddress, port, cancellationToken);
+                var stream = client.GetStream();
+                // A new reader for each connection, so no bytes from an earlier connection come before the handshake.
+                var reader = new AcmiLineReader(stream, _logger);
 
-                if (!await PerformHandshakeAsync(cancellationToken))
+                if (!await PerformHandshakeAsync(stream, reader, password, cancellationToken))
                 {
                     _logger.LogError("Handshake failed");
                     Status = AcmiConnectionStatus.Failed;
                     RaiseConnectionStatusChanged(AcmiConnectionStatus.Failed, "Handshake failed");
-                    await Task.Delay(TimeSpan.FromSeconds(retryDelaySeconds), cancellationToken);
+                    await Task.Delay(RetryDelay, cancellationToken);
                     retryCount++;
                     continue;
                 }
@@ -261,7 +240,7 @@ public class AcmiClientService : IAcmiClientService
 
                 retryCount = 0;
 
-                await ProcessDataStreamAsync(cancellationToken);
+                await ProcessDataStreamAsync(reader, cancellationToken);
 
                 Status = AcmiConnectionStatus.Disconnected;
                 RaiseConnectionLost("Connection lost");
@@ -278,15 +257,15 @@ public class AcmiClientService : IAcmiClientService
                 RaiseConnectionStatusChanged(AcmiConnectionStatus.Failed, $"Error: {ex.Message}");
 
                 retryCount++;
-                if (_maxRetries > 0 && retryCount >= _maxRetries)
+                if (maxRetries > 0 && retryCount >= maxRetries)
                 {
-                    _logger.LogError("Max retries ({Max}) reached", _maxRetries);
+                    _logger.LogError("Max retries ({Max}) reached", maxRetries);
                     break;
                 }
 
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(retryDelaySeconds), cancellationToken);
+                    await Task.Delay(RetryDelay, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -295,34 +274,28 @@ public class AcmiClientService : IAcmiClientService
             }
             finally
             {
-                _stream?.Dispose();
-                _client?.Dispose();
-                _stream = null;
-                _client = null;
                 ResetGameTime();
             }
         }
     }
 
-    private async Task<bool> PerformHandshakeAsync(CancellationToken cancellationToken)
+    private async Task<bool> PerformHandshakeAsync(NetworkStream stream, AcmiLineReader reader, string password,
+        CancellationToken cancellationToken)
     {
-        if (_stream == null)
-            return false;
-
         try
         {
-            string handshakeMsg = $"XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nOpenFreq\n{_password}\0";
+            string handshakeMsg = $"XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nOpenFreq\n{password}\0";
             byte[] handshakeBytes = Encoding.UTF8.GetBytes(handshakeMsg);
 
             _logger.LogDebug("Sending handshake: {Length} bytes", handshakeBytes.Length);
             _logger.LogDebug("Handshake content: {Content}",
                 handshakeMsg.Replace("\0", "\\0").Replace("\n", "\\n"));
 
-            await _stream.WriteAsync(handshakeBytes, cancellationToken);
-            await _stream.FlushAsync(cancellationToken);
+            await stream.WriteAsync(handshakeBytes, cancellationToken);
+            await stream.FlushAsync(cancellationToken);
 
             _logger.LogDebug("Waiting for handshake response...");
-            var response = await ReadUntilAsync('\0', cancellationToken);
+            var response = await reader.ReadUntilAsync('\0', cancellationToken);
 
             if (response == null)
             {
@@ -352,7 +325,7 @@ public class AcmiClientService : IAcmiClientService
         }
     }
 
-    private async Task ProcessDataStreamAsync(CancellationToken cancellationToken)
+    private async Task ProcessDataStreamAsync(AcmiLineReader reader, CancellationToken cancellationToken)
     {
         int lineCount = 0;
         int validLines = 0;
@@ -365,7 +338,7 @@ public class AcmiClientService : IAcmiClientService
 
             while (!cancellationToken.IsCancellationRequested)
             {
-                var line = await ReadLineAsync(cancellationToken);
+                var line = await reader.ReadUntilAsync('\n', cancellationToken);
                 if (line == null)
                 {
                     _logger.LogWarning("Connection closed by server (received null line)");
@@ -384,7 +357,7 @@ public class AcmiClientService : IAcmiClientService
                 if (lineCount % 1000 == 0 || (invalidLines - lastLogLine >= 10 && invalidLines % 10 == 0))
                 {
                     _logger.LogDebug("Processed {Count} lines ({Valid} valid, {Invalid} invalid), {Aircraft} aircraft, buffer: {BufferSize} bytes",
-                        lineCount, validLines, invalidLines, _trackedAircraft.Count, _persistentBuffer.Count);
+                        lineCount, validLines, invalidLines, _trackedAircraft.Count, reader.BufferedBytes);
                     lastLogLine = invalidLines;
                 }
             }
@@ -709,75 +682,75 @@ public class AcmiClientService : IAcmiClientService
 
     }
 
-    private readonly List<byte> _persistentBuffer = new();
-
-    private async Task<string?> ReadLineAsync(CancellationToken cancellationToken) =>
-        await ReadUntilAsync('\n', cancellationToken);
-
-    private async Task<string?> ReadUntilAsync(char separator, CancellationToken cancellationToken)
+    /// <summary>Reads separator-terminated strings from the stream of one connection</summary>
+    private sealed class AcmiLineReader(NetworkStream stream, ILogger logger)
     {
-        if (_stream == null)
-            return null;
+        private readonly List<byte> _buffer = new();
 
-        byte separatorByte = (byte)separator;
-        byte[] readBuffer = new byte[4096];
+        public int BufferedBytes => _buffer.Count;
 
-        try
+        public async Task<string?> ReadUntilAsync(char separator, CancellationToken cancellationToken)
         {
-            while (!cancellationToken.IsCancellationRequested)
+            byte separatorByte = (byte)separator;
+            byte[] readBuffer = new byte[4096];
+
+            try
             {
-                // First, check if we already have a complete line in our buffer
-                int separatorIndex = _persistentBuffer.IndexOf(separatorByte);
-
-                if (separatorIndex >= 0)
+                while (!cancellationToken.IsCancellationRequested)
                 {
-                    // We have a complete line!
-                    byte[] lineBytes = _persistentBuffer.GetRange(0, separatorIndex).ToArray();
+                    // First, check if we already have a complete line in our buffer
+                    int separatorIndex = _buffer.IndexOf(separatorByte);
 
-                    // Remove the line and separator from buffer
-                    _persistentBuffer.RemoveRange(0, separatorIndex + 1);
-
-                    // Convert to string
-                    string line = Encoding.UTF8.GetString(lineBytes);
-
-                    // For regular lines (\n separator), trim whitespace
-                    // For handshake (\0 separator), don't trim
-                    if (separator == '\n')
+                    if (separatorIndex >= 0)
                     {
-                        line = line.Replace("\r", "").Trim();
+                        // We have a complete line!
+                        byte[] lineBytes = _buffer.GetRange(0, separatorIndex).ToArray();
 
-                        // Skip empty lines
-                        if (string.IsNullOrEmpty(line))
-                            continue; // Check buffer again for next line
+                        // Remove the line and separator from buffer
+                        _buffer.RemoveRange(0, separatorIndex + 1);
+
+                        // Convert to string
+                        string line = Encoding.UTF8.GetString(lineBytes);
+
+                        // For regular lines (\n separator), trim whitespace
+                        // For handshake (\0 separator), don't trim
+                        if (separator == '\n')
+                        {
+                            line = line.Replace("\r", "").Trim();
+
+                            // Skip empty lines
+                            if (string.IsNullOrEmpty(line))
+                                continue; // Check buffer again for next line
+                        }
+
+                        return line;
                     }
 
-                    return line;
+                    // No complete line in buffer, read more data
+                    int bytesRead = await stream.ReadAsync(readBuffer, 0, readBuffer.Length, cancellationToken);
+
+                    if (bytesRead == 0)
+                    {
+                        // Connection closed
+                        return null;
+                    }
+
+                    // Add new data to the buffer
+                    for (int i = 0; i < bytesRead; i++)
+                    {
+                        _buffer.Add(readBuffer[i]);
+                    }
+
+                    // Loop back to check if we now have a complete line
                 }
 
-                // No complete line in buffer, read more data
-                int bytesRead = await _stream.ReadAsync(readBuffer, 0, readBuffer.Length, cancellationToken);
-
-                if (bytesRead == 0)
-                {
-                    // Connection closed
-                    return null;
-                }
-
-                // Add new data to persistent buffer
-                for (int i = 0; i < bytesRead; i++)
-                {
-                    _persistentBuffer.Add(readBuffer[i]);
-                }
-
-                // Loop back to check if we now have a complete line
+                return null;
             }
-
-            return null;
-        }
-        catch (IOException ex)
-        {
-            _logger.LogWarning(ex, "I/O error while reading stream");
-            return null;
+            catch (IOException ex)
+            {
+                logger.LogWarning(ex, "I/O error while reading stream");
+                return null;
+            }
         }
     }
 

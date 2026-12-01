@@ -170,7 +170,6 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             case IOpenFreqService.Mode.BMS:
                 _falconSharedMemoryService.Start();
                 _falconRadioSharedMemoryService.Start();
-                _acmiClientService.DisconnectAsync().Wait(50);
                 _acmiClientService.Stop();
                 break;
             case IOpenFreqService.Mode.GCI:

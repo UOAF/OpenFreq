@@ -17,10 +17,8 @@ public interface IAcmiClientService : IDisposable, ILifecycleService
     /// <summary>Fired when connection is lost</summary>
     event EventHandler<AcmiConnectionEventArgs>? ConnectionLost;
 
-    /// <summary>Connects to the ACMI server</summary>
+    /// <summary>Connects to the ACMI server. Stops the connection loop that runs, if there is one.</summary>
     Task<bool> ConnectAsync(string connectionString, string password = "", int maxRetries = -1);
-
-    void CancelConnectionAttempts();
 
     /// <summary>Disconnects from the ACMI server</summary>
     Task DisconnectAsync();
