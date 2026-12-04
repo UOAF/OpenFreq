@@ -43,6 +43,7 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
     private readonly IAcmiClientService _acmiClientService;
     private readonly IConfigurationService _configurationService;
     private readonly IIvcMonitorService _ivcMonitorService;
+    private readonly LaunchOptions _launchOptions;
     private readonly ILogger<MainWindowViewModel> _logger;
 
     // TODO remove when done
@@ -141,8 +142,10 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         ILogger<MainWindowViewModel> logger,
         ChannelCardListViewModel channelList,
         SettingsViewModel settings, IFalconRadioSharedMemoryService falconRadioSharedMemoryService,
-        IFalconSharedMemoryService falconSharedMemoryService, IIvcMonitorService ivcMonitorService)
+        IFalconSharedMemoryService falconSharedMemoryService, IIvcMonitorService ivcMonitorService,
+        LaunchOptions launchOptions)
     {
+        _launchOptions = launchOptions;
         _openFreqService = openFreqService;
         _hotkeyService = hotkeyService;
         _audioService = audioService;
@@ -185,8 +188,15 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         Settings.PropertyChanged += OnSettingsPropertyChanged;
         ChannelList.PropertyChanged += OnChannelListPropertyChanged;
         UpdateLocationSubscription();
+    }
 
-        // Load config
+    /// <summary>
+    /// Loads the configuration. App calls this after starting the lifecycle services: the constructor has to subscribe
+    /// to their events first, because BMS writes the connection request to RCC right after it launches us, and the
+    /// radio service raises it on its first read.
+    /// </summary>
+    public void Initialize()
+    {
         _ = LoadConfigurationAsync();
 
         _openFreqService.SetOwnPositionMode(Settings.ConnectionMode);
@@ -195,6 +205,9 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         if (_falconRadioSharedMemoryService.HasConflict)
             Dispatcher.UIThread.Post(() => _ = ShowIvcActiveAsync(), DispatcherPriority.Loaded);
     }
+
+    // Completed once LoadConfigurationAsync has applied the settings (or failed).
+    private readonly TaskCompletionSource _configLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private void OnAircraftInfoChanged(object? sender, AircraftInfoChangedEventArgs e)
     {
@@ -520,6 +533,12 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         // BMS wants us to connect
         if (e.NewParameters.AttemptingToConnect)
         {
+            // When BMS launched us, the request can arrive before the config is loaded. Loading it later would
+            // overwrite the address and password set below, and the connection needs the configured devices.
+            // This runs on a pool thread and the config load finishes on the UI thread, so waiting can't deadlock.
+            if (!_configLoaded.Task.Wait(TimeSpan.FromSeconds(10)))
+                _logger.LogWarning("Configuration not loaded after 10 s; handling the BMS connection request anyway");
+
             // Clear ALL error flags (ConnectionFail, BadPassword, HostUnknown, etc.).
             // Clearing only ConnectionFail leaves e.g. BadPassword set from a previous attempt.
             // BMS VoiceDoLogic checks ClientHasAnError() on every frame: any stale error flag
@@ -1023,6 +1042,10 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         {
             var config = await _configurationService.LoadConfigurationAsync();
 
+            // --mode on the command line wins over the saved mode
+            if (_launchOptions.Mode is { } launchMode)
+                config.Settings.OwnPositionMode = launchMode;
+
             // Load settings
             Settings.OpenFreqServerAddress = config.Settings.OpenFreqServerAddress;
             Settings.OpenFreqPassword = config.Settings.OpenFreqPassword;
@@ -1066,6 +1089,10 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         catch (Exception ex)
         {
             ShowError($"Failed to load configuration: {ex.Message}");
+        }
+        finally
+        {
+            _configLoaded.TrySetResult();
         }
     }
 
