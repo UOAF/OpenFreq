@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenFreq.Client.NativeMethods;
 using OpenFreq.Common.Logging;
+using OpenFreqClient.Models;
 using OpenFreqClient.Services;
 using Serilog;
 using Serilog.Events;
@@ -81,9 +82,14 @@ sealed class Program
         Log.Information("OpenFreq Client {Version} starting at {WallTime:o}", Version, DateTimeOffset.Now);
         SessionLog.DeleteOld(logsDirectory, TimeSpan.FromDays(30));
 
+        var launchOptions = LaunchOptions.Parse(args, msg => Log.Warning("{Message}", msg));
+        if (launchOptions.Mode is { } mode)
+            Log.Information("Connection mode {Mode} set from command line", mode);
+
         // Set up dependency injection
         var services = new ServiceCollection();
         services.AddOpenFreqServices();
+        services.AddSingleton(launchOptions);
         ServiceProvider = services.BuildServiceProvider();
 
         using var timerResolution =
