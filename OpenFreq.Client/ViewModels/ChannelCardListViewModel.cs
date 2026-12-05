@@ -16,6 +16,7 @@ using FalconRadioService.Models;
 using FalconRadioService.Services;
 using Microsoft.Extensions.Logging;
 using OpenFreq.Client.Models;
+using OpenFreq.Client.Services.Interfaces;
 using OpenFreq.Common;
 using OpenFreq.Services.Acmi;
 using OpenFreq.Utilities;
@@ -74,15 +75,22 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
 
     // Collection used to display filtered locations (BMS or GCI mode)
     public IEnumerable<LocationViewModel> Locations =>
-        _settings.ConnectionMode == IOpenFreqService.Mode.BMS
-            ? AllLocations.Where(g => g.RadioStationData.Type == RadioStationData.RadioStationType.BMS)
-            : AllLocations.Where(g => g.RadioStationData.Type != RadioStationData.RadioStationType.BMS);
+        _settings.ConnectionMode switch
+        {
+            IOpenFreqService.Mode.BMS =>
+                AllLocations.Where(g => g.RadioStationData.Type == RadioStationData.RadioStationType.BMS),
+            IOpenFreqService.Mode.Link =>
+                AllLocations.Where(g => g.RadioStationData.Type == RadioStationData.RadioStationType.OPENFREQLINK),
+            _ => AllLocations.Where(g => g.RadioStationData.Type is not (RadioStationData.RadioStationType.BMS
+                or RadioStationData.RadioStationType.OPENFREQLINK))
+        };
 
 
     public ChannelCardListViewModel(IOpenFreqService openFreqService, IHotkeyService hotkeyService,
         IAcmiClientService acmiClientService, ILogger<ChannelCardListViewModel> logger,
         IFalconRadioSharedMemoryService falconRadioSharedMemoryService,
-        IFalconSharedMemoryService falconSharedMemoryService, SettingsViewModel settingsViewModel)
+        IFalconSharedMemoryService falconSharedMemoryService, SettingsViewModel settingsViewModel,
+        IOpenFreqLinkService? openFreqLinkService = null)
     {
         _openFreqService = openFreqService;
         _hotkeyService = hotkeyService;
@@ -92,6 +100,7 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
         _falconSharedMemoryService = falconSharedMemoryService;
         _settings = settingsViewModel;
         _settings.PropertyChanged += OnSettingsChanged;
+        AttachOpenFreqLink(openFreqLinkService);
 
         // Subscribe to BMS Frequency update messages
         _falconRadioSharedMemoryService.ConnectionParametersChanged +=
@@ -141,6 +150,11 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
             OnPropertyChanged(nameof(Locations));
             if (SelectedLocation == null || !Locations.Contains(SelectedLocation))
                 SelectedLocation = Locations.FirstOrDefault();
+
+            if (_settings.ModeIsOpenFreqLink)
+                SyncOpenFreqLinkSlots();
+            else if (OpenFreqLinkLocation != null)
+                QueueOpenFreqLink("teardown", TearDownOpenFreqLinkAsync);
         }
         else if (e.PropertyName == nameof(SettingsViewModel.BmsRadio1Pan) && FalconLocation != null)
         {
@@ -206,7 +220,11 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
     private void OnOpenFreqConnectionStateChanged(object? sender, ConnectionStateChangedEventArgs args)
     {
         var e = args.State;
-        if (e == ConnectionState.Authenticated && !_settings.ModeIsGci)
+        if (e == ConnectionState.Authenticated && _settings.ModeIsOpenFreqLink)
+        {
+            SyncOpenFreqLinkSlots();
+        }
+        else if (e == ConnectionState.Authenticated && _settings.ModeIsBms)
         {
             _logger.LogDebug("OpenFreq authenticated, importing and joining BMS channels");
             StartBmsImport();
@@ -215,7 +233,8 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
         {
             foreach (var location in AllLocations)
             {
-                if (location.RadioStationData.Type != RadioStationData.RadioStationType.BMS)
+                if (location.RadioStationData.Type is not (RadioStationData.RadioStationType.BMS
+                    or RadioStationData.RadioStationType.OPENFREQLINK))
                 {
                     location.JoinAllChannelsAsync().Wait(100);
                 }
@@ -225,7 +244,7 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
 
     private void OnRadioVolumeChanged(object? sender, RadioVolumeChangedEventArgs e)
     {
-        if (_settings.ModeIsGci || FalconLocation == null) return;
+        if (!_settings.ModeIsBms || FalconLocation == null) return;
 
         _logger.LogDebug($"VOLUME {e.OldVolume} -> {e.NewVolume}");
 
@@ -301,7 +320,7 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void LogBmsVolumeDiagnostics(string trigger)
     {
-        if (_settings.ModeIsGci) return;
+        if (!_settings.ModeIsBms) return;
 
         var parts = new List<string>();
         foreach (var type in Enum.GetValues<RadioType>())
@@ -497,7 +516,7 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
 
     private void OnBmsFrequencyChanged(object? sender, RadioFrequencyChangedEventArgs e)
     {
-        if (_settings.ModeIsGci) return;
+        if (!_settings.ModeIsBms) return;
         if (FalconLocation == null)
         {
             _logger.LogWarning("Unclean state: FalconLocation is null, reimporting");
@@ -520,7 +539,7 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
     /// </remarks>
     private void QueueSlotSwitch(RadioType radioType)
     {
-        if (_settings.ModeIsGci) return;
+        if (!_settings.ModeIsBms) return;
 
         var location = FalconLocation;
         if (location == null) return;
@@ -765,6 +784,7 @@ public partial class ChannelCardListViewModel : ViewModelBase, IDisposable
         AllLocations.CollectionChanged -= OnAllLocationsChanged;
         _settings.PropertyChanged -= OnSettingsChanged;
         _acmiClientService.ConnectionStatusChanged -= OnAcmiConnectionStatusChangedForCallsigns;
+        DetachOpenFreqLink();
         _callsignUpdateCts?.Cancel();
         _callsignUpdateCts?.Dispose();
     }

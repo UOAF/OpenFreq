@@ -15,6 +15,8 @@ using FalconBmsDataService.Services;
 using FalconRadioService.Services;
 using Microsoft.Extensions.Logging;
 using OpenFreq.Client.Models;
+using OpenFreq.Client.Models.OpenFreqLink;
+using OpenFreq.Client.Services.Interfaces;
 using OpenFreq.Services.Acmi;
 using OpenFreq.Utilities;
 using OpenFreqClient.Models;
@@ -62,13 +64,56 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ModeIsGci))]
+    [NotifyPropertyChangedFor(nameof(ModeIsBms))]
+    [NotifyPropertyChangedFor(nameof(ModeIsOpenFreqLink))]
+    [NotifyPropertyChangedFor(nameof(ModeIsManualConnect))]
     [NotifyPropertyChangedFor(nameof(IsReadyToConnect))]
     private IOpenFreqService.Mode _connectionMode = IOpenFreqService.Mode.BMS;
 
+    // The mode radio buttons bind to these. Unchecking one only falls back to BMS while that mode is still the
+    // current one, so the button being unchecked cannot undo the button just checked.
     public bool ModeIsGci
     {
         get => ConnectionMode == IOpenFreqService.Mode.GCI;
-        set => ConnectionMode = value ? IOpenFreqService.Mode.GCI : IOpenFreqService.Mode.BMS;
+        set => SelectMode(IOpenFreqService.Mode.GCI, value);
+    }
+
+    public bool ModeIsBms
+    {
+        get => ConnectionMode == IOpenFreqService.Mode.BMS;
+        set => SelectMode(IOpenFreqService.Mode.BMS, value);
+    }
+
+    public bool ModeIsOpenFreqLink
+    {
+        get => ConnectionMode == IOpenFreqService.Mode.Link;
+        set => SelectMode(IOpenFreqService.Mode.Link, value);
+    }
+
+    /// <summary>The user enters the server and connects here (GCI and OpenFreq Link); in BMS mode, BMS does.</summary>
+    public bool ModeIsManualConnect => ConnectionMode != IOpenFreqService.Mode.BMS;
+
+    private void SelectMode(IOpenFreqService.Mode mode, bool selected)
+    {
+        if (selected) ConnectionMode = mode;
+        else if (ConnectionMode == mode) ConnectionMode = IOpenFreqService.Mode.BMS;
+    }
+
+    /// <summary>The OpenFreq Link port on 127.0.0.1.</summary>
+    [ObservableProperty] public partial int OpenFreqLinkPort { get; set; } = OpenFreqLinkProtocol.DefaultPort;
+
+    /// <summary>The OpenFreq Link is up (OpenFreq Link mode).</summary>
+    [ObservableProperty] public partial bool OpenFreqLinkConnected { get; set; }
+
+    partial void OnOpenFreqLinkPortChanged(int value)
+    {
+        var port = Math.Clamp(value, 1, 65535);
+        if (port != value)
+        {
+            OpenFreqLinkPort = port; // re-enters with the clamped value
+            return;
+        }
+        if (_openFreqLinkService != null) _openFreqLinkService.Port = value;
     }
 
     [ObservableProperty]
@@ -118,12 +163,14 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly IAcmiClientService _acmiClientService;
     private readonly IOpenFreqService _openFreqService;
     private readonly IHotkeyService _hotkeyService;
+    private readonly IOpenFreqLinkService? _openFreqLinkService;
 
     // Window size & position. Nullable so values never captured (e.g. app closed while
     // minimized before UpdateWindowSettings ran) stay null instead of being saved as 0.
     private int? _left, _top, _width, _height, _windowState;
     private int? _maximizedScreenX, _maximizedScreenY, _maximizedScreenWidth, _maximizedScreenHeight;
 
+    // The linked app gives the theater itself, so only GCI needs a heightmap chosen here.
     public bool IsReadyToConnect => OpenFreqServerAddress != string.Empty &&
                                     (
                                         (ModeIsGci &&
@@ -168,15 +215,31 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         switch (value)
         {
             case IOpenFreqService.Mode.BMS:
+                _openFreqLinkService?.Stop();
                 _falconSharedMemoryService.Start();
                 _falconRadioSharedMemoryService.Start();
                 _acmiClientService.Stop();
                 break;
             case IOpenFreqService.Mode.GCI:
                 Is3dMode = false;
+                _openFreqLinkService?.Stop();
                 _falconSharedMemoryService.Stop();
                 _falconRadioSharedMemoryService.Stop();
                 _hotkeyService.UnregisterHotkeys(IHotkeyService.HotkeyType.SquelchToggle);
+                break;
+            case IOpenFreqService.Mode.Link:
+                // The linked app drives game mode: in its 3D world or not.
+                Is3dMode = _openFreqLinkService?.InWorld ?? false;
+                _falconSharedMemoryService.Stop();
+                _falconRadioSharedMemoryService.Stop();
+                _acmiClientService.Stop();
+                _hotkeyService.UnregisterHotkeys(IHotkeyService.HotkeyType.SquelchToggle);
+                if (_openFreqLinkService != null)
+                {
+                    _openFreqLinkService.Port = OpenFreqLinkPort;
+                    _openFreqLinkService.Start();
+                }
+
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(value), value, null);
@@ -225,8 +288,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     public SettingsViewModel(ILogger<SettingsViewModel> logger, IAudioService audioService, IFalconRadioSharedMemoryService falconRadioSharedMemoryService,
         IFalconSharedMemoryService falconSharedMemoryService, IAcmiClientService acmiClientService,
-        IOpenFreqService openFreqService, IHotkeyService hotkeyService)
+        IOpenFreqService openFreqService, IHotkeyService hotkeyService,
+        IOpenFreqLinkService? openFreqLinkService = null)
     {
+        _openFreqLinkService = openFreqLinkService;
         _logger = logger;
         _audioService = audioService;
         _falconSharedMemoryService = falconSharedMemoryService;
@@ -258,7 +323,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     partial void OnDisplayNameChanged(string value)
     {
-        if (ConnectionMode == IOpenFreqService.Mode.GCI && _openFreqService.IsAuthenticated)
+        if (ModeIsGci && _openFreqService.IsAuthenticated)
         {
             _ = Task.Run(async () =>
             {
@@ -421,7 +486,11 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         OpenFreqServerAddress = settings.OpenFreqServerAddress;
         OpenFreqPassword = settings.OpenFreqPassword;
         OpenFreqServerAddressHistory = new ObservableCollection<string>(settings.OpenFreqServerAddressHistory);
-        ConnectionMode = IsWindowsPlatform ? settings.OwnPositionMode : IOpenFreqService.Mode.GCI;
+        OpenFreqLinkPort = settings.OpenFreqLinkPort;
+        // BMS mode needs the BMS shared memory, which only Windows has.
+        ConnectionMode = IsWindowsPlatform || settings.OwnPositionMode != IOpenFreqService.Mode.BMS
+            ? settings.OwnPositionMode
+            : IOpenFreqService.Mode.GCI;
         TacviewServerAddress = settings.TacviewServerAddress;
         TacviewServerPassword = settings.TacviewServerPassword;
         TacviewServerAddressHistory = new ObservableCollection<string>(settings.TacviewServerAddressHistory);
@@ -608,6 +677,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             OpenFreqPassword = OpenFreqPassword,
             OpenFreqServerAddressHistory = [.. OpenFreqServerAddressHistory],
             OwnPositionMode = ConnectionMode,
+            OpenFreqLinkPort = OpenFreqLinkPort,
             TacviewServerAddress = TacviewServerAddress,
             TacviewServerPassword = TacviewServerPassword,
             TacviewServerAddressHistory = [.. TacviewServerAddressHistory],

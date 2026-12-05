@@ -125,7 +125,7 @@
                             <Border Background="{DynamicResource MaterialBackgroundBrush}"
                                     CornerRadius="8"
                                     Padding="4">
-                                <Grid ColumnDefinitions="*,*">
+                                <Grid ColumnDefinitions="*,*,*">
                                     <Grid.Styles>
                                         <Style Selector="RadioButton">
                                             <Setter Property="Theme"
@@ -134,7 +134,7 @@
                                     </Grid.Styles>
                                     <RadioButton Grid.Column="0"
                                                  GroupName="OwnPositionMode"
-                                                 IsChecked="{Binding !Settings.ModeIsGci}"
+                                                 IsChecked="{Binding Settings.ModeIsBms}"
                                                  Content="BMS"
                                                  FontWeight="Bold"
                                                  HorizontalAlignment="Stretch"
@@ -154,6 +154,14 @@
                                                  HorizontalAlignment="Stretch"
                                                  HorizontalContentAlignment="Center"
                                                  IsEnabled="{Binding !OpenFreqConnected}" />
+                                    <RadioButton Grid.Column="2"
+                                                 GroupName="OwnPositionMode"
+                                                 IsChecked="{Binding Settings.ModeIsOpenFreqLink}"
+                                                 Content="Link"
+                                                 FontWeight="Bold"
+                                                 HorizontalAlignment="Stretch"
+                                                 HorizontalContentAlignment="Center"
+                                                 IsEnabled="{Binding !OpenFreqConnected}" />
                                 </Grid>
                             </Border>
                         </StackPanel>
@@ -164,7 +172,7 @@
                         <StackPanel Margin="16">
 
                             <!-- BMS Mode Settings -->
-                            <StackPanel IsVisible="{Binding !Settings.ModeIsGci}">
+                            <StackPanel IsVisible="{Binding Settings.ModeIsBms}">
                                 <!-- Connection Status Card -->
                                 <controls:Card>
                                     <StackPanel Margin="16">
@@ -349,9 +357,9 @@
                             </StackPanel>
 
                             <!-- GCI Mode Settings -->
-                            <StackPanel IsVisible="{Binding Settings.ModeIsGci}">
+                            <StackPanel IsVisible="{Binding Settings.ModeIsManualConnect}">
                                 <!-- Servers Card -->
-                                <controls:Card>
+                                <controls:Card IsVisible="{Binding Settings.ModeIsGci}">
                                     <StackPanel Margin="16">
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
                                             <avalonia:MaterialIcon Kind="Wan"
@@ -378,20 +386,22 @@
                                                  Margin="0,0,0,16" />
 
                                         <!-- Tacview Server -->
-                                        <TextBlock Text="Tacview Server" Classes="InputLabel" />
-                                        <AutoCompleteBox PlaceholderText="Address:Port"
-                                                         Text="{Binding Settings.TacviewServerAddress}"
-                                                         ItemsSource="{Binding Settings.TacviewServerAddressHistory}"
-                                                         FilterMode="StartsWith"
-                                                         MinimumPrefixLength="0"
-                                                         GotFocus="AddressHistoryBox_GotFocus"
-                                                         IsEnabled="{Binding !OpenFreqConnected}"
-                                                         Margin="0,0,0,8" />
-                                        <TextBox PlaceholderText="Password"
-                                                 PasswordChar="*"
-                                                 Text="{Binding Settings.TacviewServerPassword}"
-                                                 IsEnabled="{Binding !OpenFreqConnected}"
-                                                 Margin="0,0,0,16" />
+                                        <StackPanel IsVisible="{Binding Settings.ModeIsGci}">
+                                            <TextBlock Text="Tacview Server" Classes="InputLabel" />
+                                            <AutoCompleteBox PlaceholderText="Address:Port"
+                                                             Text="{Binding Settings.TacviewServerAddress}"
+                                                             ItemsSource="{Binding Settings.TacviewServerAddressHistory}"
+                                                             FilterMode="StartsWith"
+                                                             MinimumPrefixLength="0"
+                                                             GotFocus="AddressHistoryBox_GotFocus"
+                                                             IsEnabled="{Binding !OpenFreqConnected}"
+                                                             Margin="0,0,0,8" />
+                                            <TextBox PlaceholderText="Password"
+                                                     PasswordChar="*"
+                                                     Text="{Binding Settings.TacviewServerPassword}"
+                                                     IsEnabled="{Binding !OpenFreqConnected}"
+                                                     Margin="0,0,0,16" />
+                                        </StackPanel>
 
                                         <!-- Display Name -->
                                         <TextBlock Text="Display Name" Classes="InputLabel" />
@@ -400,8 +410,43 @@
                                     </StackPanel>
                                 </controls:Card>
 
+                                <!-- OpenFreq Link Card -->
+                                <controls:Card IsVisible="{Binding Settings.ModeIsOpenFreqLink}">
+                                    <StackPanel Margin="16">
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                            <avalonia:MaterialIcon Kind="RadioHandheld"
+                                                                   Width="16" Height="16"
+                                                                   Margin="0,0,8,0"
+                                                                   Foreground="{DynamicResource PrimaryHueMidBrush}" HorizontalAlignment="Left" />
+                                            <TextBlock Text="OpenFreq Link" Classes="SectionHeader" Margin="0" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,0,8">
+                                            <Ellipse Width="10" Height="10" Fill="#4CAF50" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                                     IsVisible="{Binding Settings.OpenFreqLinkConnected}" />
+                                            <Ellipse Width="10" Height="10" Fill="#9E9E9E" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                                     IsVisible="{Binding !Settings.OpenFreqLinkConnected}" />
+                                            <TextBlock Text="Linked" IsVisible="{Binding Settings.OpenFreqLinkConnected}" />
+                                            <TextBlock Text="Waiting for a linked app" IsVisible="{Binding !Settings.OpenFreqLinkConnected}" />
+                                        </StackPanel>
+                                      <TextBlock Text="OpenFreq Link Port (127.0.0.1)" Classes="InputLabel" />
+                                      <TextBox PlaceholderText="Port"
+                                               Text="{Binding Settings.OpenFreqLinkPort, UpdateSourceTrigger=LostFocus}"
+                                               MaxLength="5"
+                                               TextChanged="DigitsOnly_TextChanged"
+                                               LostFocus="PortBox_LostFocus"
+                                               Margin="0,0,0,8" />
+                                        <TextBlock Text="{Binding Settings.OpenFreqServerAddress, StringFormat='Server: {0}'}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,8"
+                                                   IsVisible="{Binding OpenFreqConnected}" />
+
+                                        <CheckBox Content="Minimize on connect"
+                                                  IsChecked="{Binding Settings.MinimizeOnConnect}" />
+                                    </StackPanel>
+                                </controls:Card>
+
                                 <!-- Heightmap Card -->
-                                <controls:Card>
+                                <controls:Card IsVisible="{Binding Settings.ModeIsGci}">
                                     <StackPanel Margin="16">
                                         <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,12">
                                             <StackPanel Orientation="Horizontal">
@@ -498,6 +543,7 @@
                                 </controls:Card>
 
                                 <!-- Connect/Disconnect Buttons -->
+                                <StackPanel IsVisible="{Binding Settings.ModeIsGci}">
                                 <Button Content="Connect to Servers"
                                         Command="{Binding ConnectCommand}"
                                         IsEnabled="{Binding Settings.IsReadyToConnect}"
@@ -513,6 +559,7 @@
                                         Margin="0,0,0,16"
                                         Height="40"
                                         Classes="accent" />
+                                </StackPanel>
 
                                 <!-- Audio Card -->
                                 <controls:Card>
@@ -705,7 +752,20 @@
                                     Height="16"
                                     Background="{DynamicResource MaterialDividerBrush}"
                                     VerticalAlignment="Center"
-                                    IsVisible="{Binding Settings.ModeIsGci}" />
+                                    IsVisible="{Binding Settings.ModeIsManualConnect}" />
+
+                            <!-- OpenFreq Link Status -->
+                            <StackPanel Orientation="Horizontal" Spacing="6"
+                                        IsVisible="{Binding Settings.ModeIsOpenFreqLink}">
+                                <Ellipse Classes="StatusDot" Fill="#4CAF50"
+                                         IsVisible="{Binding Settings.OpenFreqLinkConnected}" />
+                                <Ellipse Classes="StatusDot" Fill="#9E9E9E"
+                                         IsVisible="{Binding !Settings.OpenFreqLinkConnected}" />
+                                <TextBlock Text="OpenFreq Link: Linked" Classes="StatusText"
+                                           IsVisible="{Binding Settings.OpenFreqLinkConnected}" />
+                                <TextBlock Text="OpenFreq Link: Waiting" Classes="StatusText"
+                                           IsVisible="{Binding !Settings.OpenFreqLinkConnected}" />
+                            </StackPanel>
 
                             <!-- Tacview Server Status -->
                             <StackPanel Orientation="Horizontal" Spacing="6"
