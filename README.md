@@ -38,6 +38,12 @@ Real-time network voice radio with real-time physics simulation for [Falcon BMS]
 3. Enter connection data and Display name, Connect
 4. Don't forget to switch to "Game" mode when clients move to 3D
 
+### OpenFreq Link Mode
+*For the OpenSpot ground observer (or any other program). Needs no BMS shared memory, so it also runs natively on Linux.*
+
+1. Launch OpenSpot and OpenFreq in any order, set OpenFreq to OpenFreq Link mode (check Link port!)
+2. OpenSpot connects OpenFreq to the voice server when it joins BMS, tunes the radio, keys it (push-to-talk in OpenSpot) and switches Lobby/Game; see [OpenFreq Link](docs/openfreq-link.md)
+
 
 ### Server
 1. Verify ports 9987 (TCP), 9988 (UDP) are open (default configuration)

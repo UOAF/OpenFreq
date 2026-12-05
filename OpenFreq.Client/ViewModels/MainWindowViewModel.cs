@@ -23,6 +23,8 @@ using FalconRadioService.Services;
 using Material.Styles.Controls;
 using Microsoft.Extensions.Logging;
 using OpenFreq.Client.Models;
+using OpenFreq.Client.Models.OpenFreqLink;
+using OpenFreq.Client.Services.Interfaces;
 using OpenFreq.Common;
 using OpenFreq.Services.Acmi;
 using OpenFreqAudio;
@@ -44,6 +46,9 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
     private readonly IAcmiClientService _acmiClientService;
     private readonly IConfigurationService _configurationService;
     private readonly IIvcMonitorService _ivcMonitorService;
+    private readonly IOpenFreqLinkService? _openFreqLinkService;
+    private readonly object _openFreqLinkServerLock = new();
+    private Task _openFreqLinkServerTail = Task.CompletedTask;
     private readonly ILogger<MainWindowViewModel> _logger;
 
     // TODO remove when done
@@ -142,8 +147,10 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         ILogger<MainWindowViewModel> logger,
         ChannelCardListViewModel channelList,
         SettingsViewModel settings, IFalconRadioSharedMemoryService falconRadioSharedMemoryService,
-        IFalconSharedMemoryService falconSharedMemoryService, IIvcMonitorService ivcMonitorService)
+        IFalconSharedMemoryService falconSharedMemoryService, IIvcMonitorService ivcMonitorService,
+        IOpenFreqLinkService? openFreqLinkService = null)
     {
+        _openFreqLinkService = openFreqLinkService;
         _openFreqService = openFreqService;
         _hotkeyService = hotkeyService;
         _audioService = audioService;
@@ -155,6 +162,12 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         _falconRadioSharedMemoryService = falconRadioSharedMemoryService;
         _falconSharedMemoryService = falconSharedMemoryService;
         _ivcMonitorService = ivcMonitorService;
+        if (_openFreqLinkService != null)
+        {
+            _openFreqLinkService.InWorldChanged += OnOpenFreqLinkInWorldChanged;
+            _openFreqLinkService.ConnectionChanged += OnOpenFreqLinkConnectionChanged;
+            _openFreqLinkService.VoiceServerChanged += OnOpenFreqLinkVoiceServerChanged;
+        }
 
         // Subscribe to service events
         _openFreqService.ConnectionStateChanged += OnConnectionStateChanged;
@@ -266,7 +279,9 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
     private void JoinFrequencyFromPeerList(int frequencyKhz)
     {
         var location = ChannelList.SelectedLocation;
-        if (location == null || location.IsBmsLocation) return;
+        // BMS and the linked app tune their own cards.
+        if (location == null || location.RadioStationData.Type is RadioStationData.RadioStationType.BMS
+                or RadioStationData.RadioStationType.OPENFREQLINK) return;
 
         var existing = location.Channels.FirstOrDefault(c => c.FrequencyKhz == frequencyKhz);
         if (existing == null)
@@ -768,6 +783,7 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
     private void ShowError(string message)
     {
         _logger.LogError(message);
+        ReportStatusToOpenFreqLink(OpenFreqConnectionState, message);
         HasError = true;
         ErrorMessage = message;
         StatusMessage = message;
@@ -797,6 +813,7 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
     private void OnConnectionStateChanged(object? sender, ConnectionStateChangedEventArgs e)
     {
         var state = e.State;
+        ReportStatusToOpenFreqLink(state, null);
         OpenFreqConnectionState = state;
         OpenFreqConnected = state == ConnectionState.Connected || state == ConnectionState.Authenticated;
         StatusMessage = state switch
@@ -856,6 +873,85 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
             });
         }
     }
+
+    private void OnOpenFreqLinkInWorldChanged(object? sender, bool inWorld)
+    {
+        // In OpenFreq Link mode the observer being in the 3D world is our game mode, as flying is in BMS mode.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (Settings.ModeIsOpenFreqLink) Settings.Is3dMode = inWorld;
+        });
+    }
+
+    private void OnOpenFreqLinkConnectionChanged(object? sender, bool connected)
+    {
+        Dispatcher.UIThread.Post(() => Settings.OpenFreqLinkConnected = connected);
+        if (connected) ReportStatusToOpenFreqLink(OpenFreqConnectionState, HasError ? ErrorMessage : null);
+    }
+
+    private void OnOpenFreqLinkVoiceServerChanged(object? sender, OpenFreqLinkVoiceServer server) => FollowOpenFreqLinkServer(server);
+
+    /// <summary>
+    /// The linked app owns the server connection in OpenFreq Link mode, as BMS does in BMS mode: connect to the server it names,
+    /// move when it names another, leave when it says so. Requests run one after another, newest state last.
+    /// </summary>
+    private void FollowOpenFreqLinkServer(OpenFreqLinkVoiceServer? server)
+    {
+        lock (_openFreqLinkServerLock)
+            _openFreqLinkServerTail = _openFreqLinkServerTail.ContinueWith(_ => ApplyOpenFreqLinkServerAsync(server)).Unwrap();
+    }
+
+    private async Task ApplyOpenFreqLinkServerAsync(OpenFreqLinkVoiceServer? server)
+    {
+        if (!Settings.ModeIsOpenFreqLink) return;
+        if (server is not { Connect: true, Address: { Length: > 0 } address })
+        {
+            if (_openFreqService.IsConnected)
+            {
+                _logger.LogInformation("Linked app asked to leave the server");
+                await DisconnectAsync();
+            }
+
+            return;
+        }
+
+        var password = server.Password ?? string.Empty;
+        if (_openFreqService.IsConnected && Settings.OpenFreqServerAddress == address &&
+            Settings.OpenFreqPassword == password) return;
+        if (_openFreqService.IsConnected) await DisconnectAsync();
+
+        _logger.LogInformation("Linked app requested a connection to \"{Address}\"", address);
+        Settings.OpenFreqServerAddress = address;
+        Settings.OpenFreqPassword = password;
+        try
+        {
+            ClearError();
+            await ConnectWithTimeoutAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex)
+        {
+            ShowError(ex is AuthenticationException
+                ? $"Bad password for {address}"
+                : $"Cannot connect to {address}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Tells the linked app how our server connection stands, for its radio display.</summary>
+    private void ReportStatusToOpenFreqLink(ConnectionState state, string? error)
+    {
+        if (_openFreqLinkService == null || !Settings.ModeIsOpenFreqLink) return;
+        var server = state switch
+        {
+            ConnectionState.Connecting => "connecting",
+            ConnectionState.Connected => "connected",
+            ConnectionState.Authenticated => "authenticated",
+            _ => "disconnected"
+        };
+        _openFreqLinkService.SendStatus(new OpenFreqLinkStatus(server, error, _openFreqService.IsAuthenticated ? DisplayNameForOpenFreqLink() : null));
+    }
+
+    private string? DisplayNameForOpenFreqLink() =>
+        _openFreqLinkService?.Session?.Callsign is { Length: > 0 } callsign ? callsign : Settings.DisplayName;
 
     [RelayCommand]
     private void ToggleSettingsDrawer()
@@ -979,6 +1075,13 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
 
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(Settings.ConnectionMode))
+        {
+            _openFreqService.SetOwnPositionMode(Settings.ConnectionMode);
+            if (Settings.ModeIsOpenFreqLink) FollowOpenFreqLinkServer(_openFreqLinkService?.VoiceServer);
+            return;
+        }
+
         if (e.PropertyName != nameof(Settings.Is3dMode)) return;
         Dispatcher.UIThread.Post(UpdateModeDependent);
     }
@@ -1134,6 +1237,12 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
         _audioService.AudioDeviceErrorOccurred -= OnAudioErrorOccurred;
         _acmiClientService.ConnectionStatusChanged -= OnTacviewConnectionStatusChanged;
         _ivcMonitorService.IvcStatusChanged -= OnIvcStatusChanged;
+        if (_openFreqLinkService != null)
+        {
+            _openFreqLinkService.InWorldChanged -= OnOpenFreqLinkInWorldChanged;
+            _openFreqLinkService.ConnectionChanged -= OnOpenFreqLinkConnectionChanged;
+            _openFreqLinkService.VoiceServerChanged -= OnOpenFreqLinkVoiceServerChanged;
+        }
         _falconSharedMemoryService.StateChanged -= OnFalconSharedMemoryStateChanged;
         LobbyPeerList.CollectionChanged -= OnLobbyPeerListChanged;
         GamePeerList.CollectionChanged -= OnGamePeerListChanged;
@@ -1165,6 +1274,7 @@ public partial class MainWindowViewModel : ViewModelBase, IAsyncDisposable
 
         _falconSharedMemoryService.Dispose();
         _falconRadioSharedMemoryService.Dispose();
+        _openFreqLinkService?.Dispose();
         await _audioService.DisposeAsync();
         await _ivcMonitorService.DisposeAsync();
     }
