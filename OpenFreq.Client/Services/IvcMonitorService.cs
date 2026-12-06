@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,9 +52,25 @@ public class IvcMonitorService : IIvcMonitorService
         });
     }
 
+    // Make sure we don't nuke our own process in case BMS launches us as "IVC Client.exe"
+    private static Process[] GetOtherIvcProcesses()
+    {
+        var ownPid = Environment.ProcessId;
+        var others = new List<Process>();
+        foreach (var process in Process.GetProcessesByName(IvcProcessName))
+        {
+            if (process.Id == ownPid)
+                process.Dispose();
+            else
+                others.Add(process);
+        }
+
+        return others.ToArray();
+    }
+
     private void CheckIvcStatus()
     {
-        var processes = Process.GetProcessesByName(IvcProcessName);
+        var processes = GetOtherIvcProcesses();
         var isRunning = processes.Length > 0;
 
         // Dispose process objects to avoid resource leak
@@ -68,10 +85,10 @@ public class IvcMonitorService : IIvcMonitorService
         _logger.LogInformation("IVC status changed: {Status}", isRunning ? "Running" : "Stopped");
         IvcStatusChanged?.Invoke(this, new IvcStatusChangedEventArgs { IsRunning = isRunning });
     }
-    
+
     public void KillIvc()
     {
-        var processes = Process.GetProcessesByName(IvcProcessName);
+        var processes = GetOtherIvcProcesses();
         // Dispose process objects to avoid resource leak
         foreach (var process in processes)
         {
@@ -79,7 +96,7 @@ public class IvcMonitorService : IIvcMonitorService
             process.Dispose();
         }
     }
-    
+
     public void Stop()
     {
         _monitoringCts?.Cancel();

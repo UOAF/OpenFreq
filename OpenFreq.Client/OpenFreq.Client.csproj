@@ -58,6 +58,7 @@
         <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
         <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
         <PackageReference Include="SharpHook" Version="7.1.1" />
+        <PackageReference Include="System.CommandLine" Version="3.0.0" />
         <PackageReference Include="Vortice.DirectInput" Version="3.8.3" />
     </ItemGroup>
 

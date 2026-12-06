@@ -51,14 +51,20 @@ public partial class App : Application
             };
 #endif
 
+            // Build the view models before starting the services so their event handlers are subscribed. When BMS
+            // launches us, the radio service reads the connection request on its first RCC read, right after Start().
+            var mainViewModel = Program.ServiceProvider?.GetService<MainWindowViewModel>()
+                                ?? throw new InvalidOperationException("Service provider not initialized");
+
             // Start services
             foreach (var service in _services)
             {
                 service.Start();
             }
 
-            var mainViewModel = Program.ServiceProvider?.GetService<MainWindowViewModel>()
-                                ?? throw new InvalidOperationException("Service provider not initialized");
+            // Loads the config, which can stop the BMS services again in GCI mode, so it must come after Start().
+            mainViewModel.Initialize();
+
             desktop.MainWindow = new MainWindow
             {
                 DataContext = mainViewModel,
