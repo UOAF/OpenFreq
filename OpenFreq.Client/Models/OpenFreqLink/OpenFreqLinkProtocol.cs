@@ -44,9 +44,11 @@ public sealed record OpenFreqLinkError(string Code, string Message);
 
 public sealed record OpenFreqLinkHello(int Protocol, string Client, string Version);
 
+/// <summary>OpenFreq server connection state reported to the link peer.</summary>
 /// <param name="Server">disconnected, connecting, connected or authenticated</param>
 public sealed record OpenFreqLinkStatus(string Server, string? Error, string? DisplayName);
 
+/// <summary>Reception on a radio slot.</summary>
 /// <param name="Signal">Received signal strength 0–1</param>
 /// <param name="Talker">Display name of the peer being heard</param>
 public sealed record OpenFreqLinkRx(string Slot, float Signal, string? Talker);
