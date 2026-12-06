@@ -1,4 +1,5 @@
 using System;
+using System.CommandLine;
 using OpenFreqClient.Services.Interfaces;
 
 namespace OpenFreqClient.Models;
@@ -11,31 +12,33 @@ public sealed record LaunchOptions(IOpenFreqService.Mode? Mode)
     public static LaunchOptions Empty { get; } = new((IOpenFreqService.Mode?)null);
 
     /// <summary>
-    /// Parses <c>--mode bms|gci</c> (also <c>--mode=...</c>). Unknown arguments are ignored.
+    /// Parses <c>--mode bms|gci</c> (also <c>--mode=...</c>). Unknown arguments are ignored, invalid values are
+    /// reported through <paramref name="warn"/> and dropped.
     /// </summary>
     public static LaunchOptions Parse(string[] args, Action<string>? warn = null)
     {
-        IOpenFreqService.Mode? mode = null;
-
-        for (var i = 0; i < args.Length; i++)
+        // I miss getopt()...
+        var modeOption = new Option<IOpenFreqService.Mode?>("--mode")
         {
-            var arg = args[i];
-            string? value;
+            Description = "Connection mode: bms or gci",
+            CustomParser = result =>
+            {
+                var value = result.Tokens.Count > 0 ? result.Tokens[^1].Value : null;
+                if (Enum.TryParse<IOpenFreqService.Mode>(value, ignoreCase: true, out var mode) && Enum.IsDefined(mode))
+                    return mode;
+                result.AddError($"Ignoring invalid --mode value '{value}'. Expected 'bms' or 'gci'.");
+                return null;
+            },
+        };
 
-            if (arg.StartsWith("--mode=", StringComparison.OrdinalIgnoreCase))
-                value = arg["--mode=".Length..];
-            else if (arg.Equals("--mode", StringComparison.OrdinalIgnoreCase))
-                value = i + 1 < args.Length ? args[++i] : null;
-            else
-                continue;
+        // Avalonia sees the same args, so anything we don't know is left alone rather than rejected.
+        var root = new RootCommand { modeOption };
+        root.TreatUnmatchedTokensAsErrors = false;
 
-            if (value != null && Enum.TryParse<IOpenFreqService.Mode>(value, ignoreCase: true, out var parsed) &&
-                Enum.IsDefined(parsed))
-                mode = parsed;
-            else
-                warn?.Invoke($"Ignoring invalid --mode value '{value}'. Expected 'bms' or 'gci'.");
-        }
+        var parsed = root.Parse(args);
+        foreach (var error in parsed.Errors)
+            warn?.Invoke(error.Message);
 
-        return new LaunchOptions(mode);
+        return new LaunchOptions(parsed.Errors.Count == 0 ? parsed.GetValue(modeOption) : null);
     }
 }
