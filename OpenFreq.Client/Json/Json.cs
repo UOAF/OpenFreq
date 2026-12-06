@@ -5,6 +5,7 @@ using OpenFreq.Common;
 
 namespace OpenFreqClient.Json;
 
+/// <summary>JSON serializer for client settings and OpenFreq types.</summary>
 /// <param name="logger">Logs problems that loading can recover from, such as an unknown preset name</param>
 public class Json(ILogger? logger = null) : JsonSerializerBase
 {
