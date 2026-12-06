@@ -6,8 +6,6 @@
              xmlns:viewModels="clr-namespace:OpenFreqClient.ViewModels"
              xmlns:avalonia="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
              xmlns:dialogHost="clr-namespace:DialogHostAvalonia;assembly=DialogHost.Avalonia"
-             xmlns:local="clr-namespace:OpenFreqAudio;assembly=OpenFreqAudio"
-             xmlns:controls="clr-namespace:Material.Styles.Controls;assembly=Material.Styles"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
              x:Class="OpenFreqClient.Views.ChannelCardListView"
              x:DataType="viewModels:ChannelCardListViewModel"
@@ -319,12 +317,28 @@
                 <StackPanel.IsVisible>
                     <MultiBinding Converter="{x:Static BoolConverters.And}">
                         <Binding Path="SelectedLocation" Converter="{x:Static ObjectConverters.IsNull}" />
-                        <Binding Path="Settings.ModeIsGci" Converter="{x:Static BoolConverters.Not}" />
+                        <Binding Path="Settings.ModeIsBms" />
                     </MultiBinding>
                 </StackPanel.IsVisible>
                 <avalonia:MaterialIcon Kind="Airplane" Width="48" Height="48" HorizontalAlignment="Center" />
                 <TextBlock Text="Channels controlled by BMS" HorizontalAlignment="Center" FontWeight="Medium" />
                 <TextBlock Text="Connect Falcon BMS to manage your radio channels" HorizontalAlignment="Center" FontSize="12" />
+            </StackPanel>
+
+            <!-- Empty state - OpenFreq Link mode -->
+            <StackPanel VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Spacing="12"
+                        Opacity="0.4">
+                <StackPanel.IsVisible>
+                    <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="SelectedLocation" Converter="{x:Static ObjectConverters.IsNull}" />
+                        <Binding Path="Settings.ModeIsOpenFreqLink" />
+                    </MultiBinding>
+                </StackPanel.IsVisible>
+                <avalonia:MaterialIcon Kind="RadioHandheld" Width="48" Height="48" HorizontalAlignment="Center" />
+                <TextBlock Text="Channels controlled by OpenFreq Link" HorizontalAlignment="Center" FontWeight="Medium" />
+                <TextBlock Text="Switch on the radio in the linked app (e.g. OpenSpot) to manage your radio channels" HorizontalAlignment="Center" FontSize="12" />
             </StackPanel>
 
             <!-- Group Detail -->

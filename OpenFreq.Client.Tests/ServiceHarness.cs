@@ -31,6 +31,7 @@ internal sealed class ServiceHarness
 
     public OpenFreqService Service { get; }
 
+    /// <summary>Builds the service with substituted dependencies.</summary>
     /// <param name="logger">The service's logger. Defaults to a null logger.</param>
     public ServiceHarness(ILogger<OpenFreqService>? logger = null)
     {

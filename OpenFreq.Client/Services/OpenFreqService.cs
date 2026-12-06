@@ -17,6 +17,7 @@ using FalconRadioService.Services;
 using ManagedBass;
 using Microsoft.Extensions.Logging;
 using OpenFreq.Client.Models;
+using OpenFreq.Client.Services.Interfaces;
 using OpenFreq.Client.Terrain;
 using OpenFreq.Common;
 using OpenFreq.Services.Acmi;
@@ -159,13 +160,17 @@ public class OpenFreqService : IOpenFreqService
     private readonly IRtcClientFactory _rtcClientFactory;
     private readonly IPlaybackServiceFactory _playbackServiceFactory;
     private readonly ISignalCalculatorFactory _signalCalculatorFactory;
+    private readonly IOpenFreqLinkService? _openFreqLinkService;
 
     public OpenFreqService(IFalconSharedMemoryService falconSharedMemoryService,
         IFalconRadioSharedMemoryService falconRadioSharedMemoryService, ILogger<OpenFreqService> logger,
         ILoggerFactory loggerFactory, IAcmiClientService acmiClientService,
         IRtcClientFactory rtcClientFactory, IPlaybackServiceFactory playbackServiceFactory,
-        ISignalCalculatorFactory signalCalculatorFactory)
+        ISignalCalculatorFactory signalCalculatorFactory, IOpenFreqLinkService? openFreqLinkService = null)
     {
+        _openFreqLinkService = openFreqLinkService;
+        if (_openFreqLinkService != null)
+            _openFreqLinkService.SessionChanged += OnOpenFreqLinkSessionChanged;
         _falconSharedMemoryService = falconSharedMemoryService;
         _falconRadioSharedMemoryService = falconRadioSharedMemoryService;
         _logger = logger;
@@ -349,10 +354,14 @@ public class OpenFreqService : IOpenFreqService
         // GCI name. If Nickname is unavailable (ConnectionParameters reset between RCC close
         // and next poll), connect with an empty placeholder; UpdateDisplayNameAsync() will
         // push the real callsign immediately after authentication.
-        var myDisplayName =
-            settings.OwnPositionMode == IOpenFreqService.Mode.BMS
-                ? (_falconRadioSharedMemoryService.ConnectionParameters?.Nickname ?? string.Empty)
-                : settings.DisplayName;
+        // In OpenFreq Link mode, the linked app's callsign wins when it sends one.
+        var myDisplayName = settings.OwnPositionMode switch
+        {
+            IOpenFreqService.Mode.BMS => _falconRadioSharedMemoryService.ConnectionParameters?.Nickname ?? string.Empty,
+            IOpenFreqService.Mode.Link when !string.IsNullOrWhiteSpace(_openFreqLinkService?.Session?.Callsign) =>
+                _openFreqLinkService!.Session!.Callsign!,
+            _ => settings.DisplayName
+        };
         _ownDisplayName = myDisplayName;
 
         // Create client with server settings
@@ -1153,11 +1162,50 @@ public class OpenFreqService : IOpenFreqService
             case IOpenFreqService.Mode.GCI:
                 _falconSharedMemoryService.Stop();
                 break;
+            case IOpenFreqService.Mode.Link:
+                _acmiClientService.Stop();
+                _falconSharedMemoryService.Stop();
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(newMode), newMode, null);
         }
 
         OwnPositionMode = newMode;
+        if (newMode == IOpenFreqService.Mode.Link && _openFreqLinkService?.Session is { } session)
+            LoadOpenFreqLinkHeightmap(session);
+    }
+
+    private OpenFreq.Client.Models.OpenFreqLink.OpenFreqLinkTheater? _openFreqLinkTheater;
+
+    private void OnOpenFreqLinkSessionChanged(object? sender, OpenFreq.Client.Models.OpenFreqLink.OpenFreqLinkSession session)
+    {
+        if (OwnPositionMode != IOpenFreqService.Mode.Link) return;
+        // A new callsign (the linked app's tactical callsign, set when joining) renames us on the server at once.
+        if (!string.IsNullOrWhiteSpace(session.Callsign) && session.Callsign != _ownDisplayName)
+            _ = UpdateDisplayNameAsync(session.Callsign);
+        if (session.Theater != _openFreqLinkTheater)
+            LoadOpenFreqLinkHeightmap(session);
+    }
+
+    /// <summary>
+    /// Loads the terrain of the theater that the linked app shows. The linked app gives the folders already resolved.
+    /// For now we just assume that ALL heightmaps are in the BMS NT format.
+    /// </summary>
+    private void LoadOpenFreqLinkHeightmap(OpenFreq.Client.Models.OpenFreqLink.OpenFreqLinkSession session)
+    {
+        _openFreqLinkTheater = session.Theater;
+        if (session.Theater is not { } theater) return;
+        var files = TheaterTerrainFiles.FromNewTerrainDir(theater.NewTerrainDir,
+            string.IsNullOrEmpty(theater.ObjectDir) ? null : theater.ObjectDir);
+        if (!File.Exists(files.HeightmapPath))
+        {
+            _logger.LogError("Linked app theater {Theater}: no heightmap at {HeightmapPath}", theater.Name,
+                files.HeightmapPath);
+            return;
+        }
+
+        _logger.LogInformation("Linked app shows theater {Theater}", theater.Name);
+        _ = Task.Run(() => LoadHeightmap(files));
     }
 
     /// <summary>
@@ -1411,6 +1459,11 @@ public class OpenFreqService : IOpenFreqService
                 return new Vector3(_heightmap.ToHeightmap(_falconSharedMemoryService.Position.X,
                     _falconSharedMemoryService.Position.Y, _falconSharedMemoryService.Position.Z));
 
+            case RadioStationData.RadioStationType.OPENFREQLINK:
+                // The linked app sends sim axes as they are (x north, y east, z down), at the antenna.
+                if (_openFreqLinkService?.Pose is not { } pose) return null;
+                return new Vector3(_heightmap.ToHeightmap(pose.YFt, pose.XFt, -pose.ZFt));
+
             case RadioStationData.RadioStationType.STATIONARY:
                 var position = tunedFrequencyData.RadioStation.Vector3;
                 return new Vector3(position.X, position.Y,
@@ -1453,6 +1506,15 @@ public class OpenFreqService : IOpenFreqService
                     bmsVel.X * feetToMeters, // East (swap X to second component)
                     bmsVel.Z * feetToMeters // Up (Z already inverted to Up in service)
                 );
+
+            case RadioStationData.RadioStationType.OPENFREQLINK:
+                if (_openFreqLinkService?.Pose is not { } openFreqLinkPose) return null;
+                const double openFreqLinkFeetToMeters = 0.3048;
+                // (north, east, down) ft/s to (north, east, up) m/s
+                return new Vector3(
+                    openFreqLinkPose.VxFps * openFreqLinkFeetToMeters,
+                    openFreqLinkPose.VyFps * openFreqLinkFeetToMeters,
+                    -openFreqLinkPose.VzFps * openFreqLinkFeetToMeters);
 
             case RadioStationData.RadioStationType.STATIONARY:
                 // we are stationary, duh
@@ -1706,9 +1768,13 @@ public class OpenFreqService : IOpenFreqService
     /// lock, which matters because callers can hold <see cref="_signalingLock"/> or the lock inside
     /// <see cref="_transmissions"/>.
     /// </summary>
-    private int? GameTimeSeconds() => OwnPositionMode == IOpenFreqService.Mode.BMS
-        ? _falconSharedMemoryService.GameTimeSeconds
-        : _acmiClientService.GameTimeSeconds;
+    private int? GameTimeSeconds() => OwnPositionMode switch
+    {
+        IOpenFreqService.Mode.BMS => _falconSharedMemoryService.GameTimeSeconds,
+        IOpenFreqService.Mode.GCI => _acmiClientService.GameTimeSeconds,
+        // The linked app does not send the game time.
+        _ => null
+    };
 
     /// <summary>
     /// Route received audio to playback service with RF effects
@@ -2043,6 +2109,8 @@ public class OpenFreqService : IOpenFreqService
             _signalCalculator = null;
         }
 
+        if (_openFreqLinkService != null)
+            _openFreqLinkService.SessionChanged -= OnOpenFreqLinkSessionChanged;
         _falconSharedMemoryService.FlyingStateChanged -= OnFlyingStateChanged;
         _falconSharedMemoryService.StateChanged -= OnFalconStateChanged;
 

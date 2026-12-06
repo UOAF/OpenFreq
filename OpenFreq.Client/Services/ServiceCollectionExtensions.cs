@@ -36,6 +36,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IFalconSharedMemoryService, FalconSharedMemoryService>();
         services.AddSingleton<IFalconRadioSharedMemoryService, FalconRadioSharedMemoryService>();
         services.AddSingleton<IIvcMonitorService, IvcMonitorService>();
+        services.AddSingleton<OpenFreq.Client.Services.Interfaces.IOpenFreqLinkService, OpenFreqLinkService>();
 
         // Register ViewModels
         services.AddSingleton<SettingsViewModel>();

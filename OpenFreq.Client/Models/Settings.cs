@@ -11,6 +11,8 @@ public class OpenFreqSettings
     public List<string> OpenFreqServerAddressHistory { get; set; } = [];
 
     public IOpenFreqService.Mode OwnPositionMode { get; set; } = IOpenFreqService.Mode.BMS;
+    /// <summary>The OpenFreq Link port on 127.0.0.1 (OpenFreq Link mode).</summary>
+    public int OpenFreqLinkPort { get; set; } = OpenFreq.Client.Models.OpenFreqLink.OpenFreqLinkProtocol.DefaultPort;
     public string TacviewServerAddress { get; set; } = "";
     public string TacviewServerPassword { get; set; } = "";
     public List<string> TacviewServerAddressHistory { get; set; } = [];
