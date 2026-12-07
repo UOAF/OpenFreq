@@ -7,13 +7,10 @@ namespace FalconRadioService.Models;
 /// </summary>
 public static class BmsVolume
 {
-    // BMS spaces its volume knob steps with this logarithm base.
-    // Derived from g_fAudioLogBase, which is always™ left to the default.
-    private const double KnobLogBase = 1.2;
-
-    // Position 7 is the quietest knob position before OFF.
-    private const double QuietestPosition = 7;
-    private const double QuietestPositionDb = -40;
+    // BMS writes this value for knob position 7, the quietest position before OFF.
+    // It comes from the default g_fAudioLogBase of 1.2, which is always™ left to the default.
+    private const double QuietestKnobValue = 2403;
+    private const double QuietestKnobDb = -40;
 
     /// <summary>
     /// Returns the radio volume knob value, where 0 is the loudest.
@@ -30,22 +27,12 @@ public static class BmsVolume
         flightMode ? Math.Max(0, rxVolume - intercomVolume) : rxVolume;
 
     /// <summary>
-    /// Returns the knob position for a knob value: 0 is the loudest, and 7 is the quietest before OFF.
-    /// Analog axes, G-LOC, and OFF give values above position 7.
-    /// </summary>
-    public static double KnobPosition(int knobValue)
-    {
-        // BMS sets knob position p to 4000 / b^8 * (b^p - 1). This is the inverse.
-        var scale = Math.Pow(KnobLogBase, 8) / 4000;
-        return Math.Log(1 + Math.Max(0, knobValue) * scale) / Math.Log(KnobLogBase);
-    }
-
-    /// <summary>
-    /// Returns the playback gain for a knob value, with the same dB change for each knob step.
+    /// Returns the playback gain for a knob value, in dB proportional to the value.
+    /// The quietest knob position before OFF is -40 dB.
     /// </summary>
     public static float Gain(int knobValue)
     {
-        var db = QuietestPositionDb / QuietestPosition * KnobPosition(knobValue);
+        var db = QuietestKnobDb * Math.Max(0, knobValue) / QuietestKnobValue;
         return (float)Math.Pow(10, db / 20);
     }
 }

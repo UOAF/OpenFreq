@@ -4,25 +4,29 @@ namespace OpenFreq.Client.Tests;
 
 public class BmsVolumeTests
 {
-    // The values BMS writes for knob positions 0-7 with the default log base, truncated as BMS truncates them.
-    public static TheoryData<int, int> KnobSteps => new()
-    {
-        { 0, 0 }, { 1, 186 }, { 2, 409 }, { 3, 677 }, { 4, 998 }, { 5, 1384 }, { 6, 1847 }, { 7, 2403 },
-    };
+    private static double Db(int knobValue) => 20 * Math.Log10(BmsVolume.Gain(knobValue));
 
-    [Theory]
-    [MemberData(nameof(KnobSteps))]
-    public void KnobPosition_InvertsTheBmsKnobSteps(int position, int knobValue)
+    [Fact]
+    public void Gain_IsFullVolumeAtTheLoudestPosition()
     {
-        Assert.Equal(position, BmsVolume.KnobPosition(knobValue), 0.01);
+        Assert.Equal(1.0f, BmsVolume.Gain(0));
     }
 
-    [Theory]
-    [MemberData(nameof(KnobSteps))]
-    public void Gain_DropsTheSameDbForEachStep(int position, int knobValue)
+    [Fact]
+    public void Gain_IsMinus40DbAtTheQuietestPositionBeforeOff()
     {
-        var db = 20 * Math.Log10(BmsVolume.Gain(knobValue));
-        Assert.Equal(-40.0 / 7 * position, db, 0.05);
+        // BMS writes 2403 for knob position 7 with the default log base.
+        Assert.Equal(-40.0, Db(2403), 0.01);
+    }
+
+    // BMS maps an analog axis to values from 0 to 4000 in a straight line.
+    [Theory]
+    [InlineData(0, 1000)]
+    [InlineData(1000, 2000)]
+    [InlineData(3000, 4000)]
+    public void Gain_DropsTheSameDbForEachEqualAxisMovement(int from, int to)
+    {
+        Assert.Equal(Db(1000), Db(to) - Db(from), 0.01);
     }
 
     [Fact]
