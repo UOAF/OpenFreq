@@ -40,9 +40,9 @@ public class ServerConfigTests
     }
 
     [Fact]
-    public void DefaultServerPassword_IsNull()
+    public void DefaultServerPassword_IsEmpty()
     {
         var config = new ServerConfig();
-        Assert.Null(config.ServerPassword);
+        Assert.Equal(string.Empty, config.ServerPassword);
     }
 }

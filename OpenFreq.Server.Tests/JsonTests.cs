@@ -48,8 +48,16 @@ public class JsonTests
         var back = Json.Instance.Deserialize<ServerConfig>(json);
 
         Assert.NotNull(back);
-        Assert.Null(back.ServerPassword);
+        Assert.Equal(string.Empty, back.ServerPassword);
         Assert.Equal(9987, back.WebSocketPort);
+    }
+
+    [Fact]
+    public void Serialize_DefaultConfig_KeepsServerPasswordKey()
+    {
+        // The generated config file should keep the empty password for easier discoverability.
+        var json = Json.Instance.Serialize(new ServerConfig());
+        Assert.Contains("\"serverPassword\": \"\"", json);
     }
 
     [Fact]
