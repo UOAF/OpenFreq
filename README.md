@@ -2,9 +2,9 @@
 
 # OpenFreq
 
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/UOAF/OpenFreq/total)
-![GitHub Release](https://img.shields.io/github/v/release/UOAF/OpenFreq)
-![GitHub commits since latest release](https://img.shields.io/github/commits-since/UOAF/openfreq/latest)
+[![GitHub Downloads](https://img.shields.io/github/downloads/UOAF/OpenFreq/total)](https://github.com/UOAF/OpenFreq/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/UOAF/OpenFreq)](https://github.com/UOAF/OpenFreq/releases/latest)
+[![GitHub commits since latest release](https://img.shields.io/github/commits-since/UOAF/openfreq/latest)](#)
 
 
 Real-time network voice radio with real-time physics simulation for [Falcon BMS](https://www.falcon-bms.com/).
