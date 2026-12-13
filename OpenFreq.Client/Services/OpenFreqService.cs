@@ -1908,8 +1908,11 @@ public class OpenFreqService : IOpenFreqService
     /// received level, noise floor, SNR, and the two dominant loss terms. Terrain diffraction is altitude-gated,
     /// so the range and both MSL altitudes are what make a tester's log bucketable after the fact.
     /// The talker's name and the game time let it be matched to PTT lines and in-game recordings.
-    /// The water reflection gain and the ground height under each end show what the physics saw of the terrain.
+    /// The water reflection and the ground height under each end show what the physics saw of the terrain.
     /// For example, a parked aircraft is a few meters above the leveled airbase, and the sea is at 0 m.
+    /// The SNR does not include the water reflection. The mixer applies its fades per sample, so this line gives
+    /// the model: R, the depth of a null, and how fast the nulls come. RadioPlayback writes an "RX end" line
+    /// with the deepest fade and the lowest C/N that the listener heard.
     /// Counterpart to <see cref="LogTalkspurtLevel"/> on the send side.
     /// </summary>
     /// <param name="groundMeters">The terrain height under the transmitter and the receiver</param>
@@ -1931,14 +1934,26 @@ public class OpenFreqService : IOpenFreqService
             tx.Khz / 1000.0, peerName ?? "Unnamed", peerId, GameClock.LogSuffix(GameTimeSeconds()),
             audioParams.ReceivedDb, noiseFloorDbm, audioParams.ReceivedSnrDb,
             audioParams.FreeSpaceLossDb, audioParams.TerrainLossDb,
-            audioParams.WaterReflectionDb is { } waterDb ? waterDb.ToString("F1", CultureInfo.InvariantCulture) + " dB" : "none",
+            DescribeWaterReflection(audioParams),
             rangeKm, tx.Position.Z, rxPosition.Z, groundMeters.Tx, groundMeters.Rx);
+    }
+
+    /// <summary>
+    /// For example "R -0.85 (null -16.5 dB), fade 1.17 Hz", or "none".
+    /// </summary>
+    private static string DescribeWaterReflection(AudioParams p)
+    {
+        if (p.ReflectionAmplitude == 0f) return "none";
+        double nullDb = 20 * Math.Log10(Math.Max(1e-12, 1 - Math.Abs(p.ReflectionAmplitude)));
+        return string.Create(CultureInfo.InvariantCulture,
+            $"R {p.ReflectionAmplitude:F2} (null {nullDb:F1} dB), fade {p.ReflectionRateHz:F2} Hz");
     }
 
     private static bool IsFinite(AudioParams p) =>
         float.IsFinite(p.ReceivedDb) && float.IsFinite(p.ReceivedSnrDb) &&
         float.IsFinite(p.FreeSpaceLossDb) && float.IsFinite(p.TerrainLossDb) &&
-        float.IsFinite(p.WaterReflectionDb ?? 0f) && float.IsFinite(p.TuneOffsetPPM);
+        float.IsFinite(p.ReflectionAmplitude) && float.IsFinite(p.ReflectionRateHz) &&
+        float.IsFinite(p.ReflectionPhase) && float.IsFinite(p.TuneOffsetPPM);
 
     /// <summary>
     /// Physics produced a NaN or infinity. Print every parameter, plus every input that went into
@@ -1950,12 +1965,13 @@ public class OpenFreqService : IOpenFreqService
         _logger.LogError(
             "Rejected non-finite audio params for {FreqMhz:F3} MHz from {PeerId}, keeping the last good ones: " +
             "ReceivedDb {ReceivedDb}, ReceivedSnrDb {ReceivedSnrDb}, FreeSpaceLossDb {FreeSpaceLossDb}, " +
-            "TerrainLossDb {TerrainLossDb}, WaterReflectionDb {WaterReflectionDb}, TuneOffsetPPM {TuneOffsetPpm}. " +
+            "TerrainLossDb {TerrainLossDb}, ReflectionAmplitude {ReflectionAmplitude}, " +
+            "ReflectionRateHz {ReflectionRateHz}, ReflectionPhase {ReflectionPhase}, TuneOffsetPPM {TuneOffsetPpm}. " +
             "Inputs: tx position {TxPosition} m, tx velocity {TxVelocity} m/s, " +
             "{TxPowerWatts} W, {Ppm} ppm; rx position {RxPosition} m, rx velocity {RxVelocity} m/s, " +
             "noise floor {NoiseFloorDbm} dBm",
             tx.Khz / 1000.0, peerId, p.ReceivedDb, p.ReceivedSnrDb, p.FreeSpaceLossDb, p.TerrainLossDb,
-            p.WaterReflectionDb, p.TuneOffsetPPM,
+            p.ReflectionAmplitude, p.ReflectionRateHz, p.ReflectionPhase, p.TuneOffsetPPM,
             tx.Position, tx.Velocity, tx.TxPowerWatts, tx.Ppm, rxPosition, rxVelocity, noiseFloorDbm);
     }
 

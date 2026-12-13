@@ -108,7 +108,9 @@ public class OpenFreqServicePhysicsTests
     [InlineData(nameof(AudioParams.ReceivedSnrDb))]
     [InlineData(nameof(AudioParams.FreeSpaceLossDb))]
     [InlineData(nameof(AudioParams.TerrainLossDb))]
-    [InlineData(nameof(AudioParams.WaterReflectionDb))]
+    [InlineData(nameof(AudioParams.ReflectionAmplitude))]
+    [InlineData(nameof(AudioParams.ReflectionRateHz))]
+    [InlineData(nameof(AudioParams.ReflectionPhase))]
     [InlineData(nameof(AudioParams.TuneOffsetPPM))]
     public async Task NaNInAnyField_BeforeAnyGoodParams_FallsBackToDefaults(string field)
     {
@@ -154,13 +156,14 @@ public class OpenFreqServicePhysicsTests
     }
 
     [Theory]
-    [InlineData(null, "water reflection none,")]
-    [InlineData(-6.5f, "water reflection -6.5 dB,")]
-    public async Task NewTalkspurt_RxLineHasWaterReflectionAndGround(float? waterDb, string expected)
+    [InlineData(0f, 0f, "water reflection none,")]
+    [InlineData(-0.85f, 1.17f, "water reflection R -0.85 (null -16.5 dB), fade 1.17 Hz,")]
+    public async Task NewTalkspurt_RxLineHasWaterReflectionAndGround(float r, float rateHz, string expected)
     {
         var (h, log, _) = await ReceivingHarnessAsync();
         var p = GoodParams(snrDb: 20f);
-        p.WaterReflectionDb = waterDb;
+        p.ReflectionAmplitude = r;
+        p.ReflectionRateHz = rateHz;
         PhysicsReturns(h, p);
         // The transmitter is at x 150 km, and the receiver (the tuned station) is at x 100 km.
         h.SignalCalculator.SampleElevation(150_000, 100_000).Returns(3.0);

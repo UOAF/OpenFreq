@@ -8,3 +8,13 @@
 
 - Switch to bilinear terrain sampling to match BMS visuals
   and slightly increase accuracy.
+
+- Reflections off water now fade at the real rate and to the full depth.
+  Before, the client sampled the fades only a few times per second, so fast fades
+  lost about half their depth, or became slow pulses at the wrong rate.
+  The RX log line no longer includes the reflection in its SNR.
+  Instead it shows the reflection strength, the depth of a null, and how fast the nulls come.
+  So the SNR in RX lines from older versions can be lower over water.
+
+- A new "RX end" log line at the end of each received transmission shows the deepest
+  water reflection fade and the lowest C/N that the listener heard.
