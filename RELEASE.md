@@ -1,5 +1,7 @@
 ## Notes for the next release
 
+- Choose a volume curve that (hopefully) works better for a bound axis.
+
 - Use per-sample multipath calculations,
   instead of interpolating them at the physics update rate.
 
