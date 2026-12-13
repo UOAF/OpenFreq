@@ -27,10 +27,7 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
     private const string PRIMARY_SHARED_MEMORY = "FalconSharedMemoryArea";
     private const string STRING_SHARED_MEMORY = "FalconSharedMemoryAreaString";
 
-    // HSI Flying bit flag
-    private const uint HSI_FLYING_BIT = 0x80000000;
-
-    // Offsets in primary shared memory structure (BMS4FlightData)
+    // Offsets in primary shared memory structure (FlightData, frozen by BMS at version 118)
     private const int OFFSET_X = 0; // float at byte 0
     private const int OFFSET_Y = 4; // float at byte 4
     private const int OFFSET_Z = 8; // float at byte 8
@@ -41,14 +38,14 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
 
     private const int OFFSET_HSIBITS = 232; // hsiBits (uint) at byte 232
 
-    // FlightData2 area (FlightData.h, default alignment). These offsets are the same from BMS 4.36 to 4.38.
+    // (FlightData2 version 24); newer versions only append fields.
     private const string FLIGHTDATA2_SHARED_MEMORY = "FalconSharedMemoryArea2";
     private const int OFFSET2_CURRENT_TIME = 68; // currentTime (int), seconds since in-game midnight
     private const int OFFSET2_VERSION_NUM = 76; // VersionNum (int)
     private const int CURRENT_TIME_MIN_VERSION = 3; // FlightData2 version that added currentTime
 
-    // Consecutive flight data reads with the flying bit clear before we accept "not flying"
-    private const int NotFlyingDebounceSamples = 3;
+    // Whether the player is in 3D. Either from the IntelliVibe Shmem or fallback from the HSI bit.
+    private bool _isFlying;
 
     // 10 Hz keeps our position fresh for radio physics, and gives PTT log lines a fresh game clock.
     private const double PollingFrequencyHz = 10.0;
@@ -65,6 +62,8 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
     private IntPtr _lpStringBaseAddress = IntPtr.Zero;
     private IntPtr _hFlightData2Memory = IntPtr.Zero;
     private IntPtr _lpFlightData2BaseAddress = IntPtr.Zero;
+    private IntPtr _hIntellivibeMemory = IntPtr.Zero;
+    private IntPtr _lpIntellivibeBaseAddress = IntPtr.Zero;
 
     // In-game time of day in seconds, or -1 when unknown. Not guarded by _dataLock: OpenFreqService reads it
     // while holding its signalling lock, and ChangeState raises StateChanged while holding _dataLock.
@@ -77,8 +76,6 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
     private string? _acNctr;
     private readonly object _dataLock = new();
     private bool _disposed;
-    // How many samples in a row have we not been flying (in 3D)? Used to debounce
-    private int _notFlyingSamples = NotFlyingDebounceSamples;
     private readonly ILogger<FalconSharedMemoryService> _logger = logger;
 
     public event EventHandler<ServiceStateChangedEventArgs>? StateChanged;
@@ -113,7 +110,7 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
     }
 
     /// <summary>
-    /// Indicates if the player is currently flying (from HSI Flying bit)
+    /// Indicates if the player is currently in 3D (from Intellivibe In3D, or the HSI Flying bit without it)
     /// </summary>
     public bool? IsFlying
     {
@@ -121,7 +118,7 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
         {
             if (_state != ServiceState.Connected) return null;
             lock (_dataLock)
-                return _notFlyingSamples < NotFlyingDebounceSamples;
+                return _isFlying;
         }
     }
 
@@ -172,8 +169,7 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
 
         lock (_dataLock)
         {
-            // Reset so the next Start() re-signals a false -> true transition
-            _notFlyingSamples = NotFlyingDebounceSamples;
+            _isFlying = false;
             ChangeState(ServiceState.Stopped);
         }
 
@@ -216,18 +212,20 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
                         continue;
                     }
 
-                    ReadGameTime();
-
                     // Read data
-                    if (!TryReadFlightData())
+                    if (TryReadFlightData())
                     {
-                        // Connection lost
-                        DisconnectFromSharedMemory();
-                        lock (_dataLock)
-                        {
-                            _position = null;
-                            ChangeState(ServiceState.Disconnected);
-                        }
+                        // Game time is only valid when we are in 3D.
+                        ReadGameTime();
+                        continue;
+                    }
+
+                    // Connection lost
+                    DisconnectFromSharedMemory();
+                    lock (_dataLock)
+                    {
+                        _position = null;
+                        ChangeState(ServiceState.Disconnected);
                     }
                 }
             }
@@ -326,6 +324,24 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
                     IntPtr.Zero);
             }
 
+            // Optional: the reliable 3D state. Without it we fall back to the HSI Flying bit.
+            _hIntellivibeMemory = Win32SharedMemory.OpenFileMapping(
+                Win32SharedMemory.SECTION_MAP_READ,
+                false,
+                BmsIn3D.IntellivibeSharedMemory);
+
+            if (_hIntellivibeMemory != IntPtr.Zero)
+            {
+                _lpIntellivibeBaseAddress = Win32SharedMemory.MapViewOfFile(
+                    _hIntellivibeMemory,
+                    Win32SharedMemory.SECTION_MAP_READ,
+                    0, 0,
+                    IntPtr.Zero);
+            }
+
+            if (_lpIntellivibeBaseAddress == IntPtr.Zero)
+                _logger.LogWarning("Intellivibe shared memory unavailable - 3D state falls back to the HSI Flying bit");
+
             return true;
         }
         catch
@@ -413,6 +429,18 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
             _hFlightData2Memory = IntPtr.Zero;
         }
 
+        if (_lpIntellivibeBaseAddress != IntPtr.Zero)
+        {
+            Win32SharedMemory.UnmapViewOfFile(_lpIntellivibeBaseAddress);
+            _lpIntellivibeBaseAddress = IntPtr.Zero;
+        }
+
+        if (_hIntellivibeMemory != IntPtr.Zero)
+        {
+            Win32SharedMemory.CloseHandle(_hIntellivibeMemory);
+            _hIntellivibeMemory = IntPtr.Zero;
+        }
+
         Volatile.Write(ref _gameTimeSeconds, -1);
 
         if (_bmsProcess != null)
@@ -443,28 +471,21 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
             // Inverted
             float zDot = BitConverter.ToSingle(ReadBytes(_lpPrimaryBaseAddress, OFFSET_Z_DOT, 4), 0) * -1;
 
-            // Read hsiBits
-            uint hsiBits = BitConverter.ToUInt32(ReadBytes(_lpPrimaryBaseAddress, OFFSET_HSIBITS, 4), 0);
-            bool rawIsFlying = (hsiBits & HSI_FLYING_BIT) != 0;
-
-            bool isFlying, wasFlying;
-            // Lock not strictly needed since reads and writes of int are atomic in C#,
+            bool wasFlying = _isFlying;
+            // Lock not strictly needed since reads and writes of bool are atomic in C#,
             // nor do we need atomic read-modify-write here since we're the only writer,
             // but to match the style of everything else:
             lock (_dataLock)
             {
-                // Debounce the flying -> not-flying state:
-                wasFlying = _notFlyingSamples < NotFlyingDebounceSamples;
-                _notFlyingSamples = rawIsFlying ? 0 : Math.Min(_notFlyingSamples + 1, NotFlyingDebounceSamples);
-                isFlying = _notFlyingSamples < NotFlyingDebounceSamples;
+                _isFlying = ReadIn3D();
             }
 
-            if (isFlying != wasFlying)
+            if (_isFlying != wasFlying)
             {
-                _logger.LogInformation("Flying state changed: {Old} -> {New}", wasFlying, isFlying);
+                _logger.LogInformation("Flying state changed: {Old} -> {New}", wasFlying, _isFlying);
                 try
                 {
-                    FlyingStateChanged?.Invoke(this, new FlyingStateChangedEventArgs(wasFlying, isFlying));
+                    FlyingStateChanged?.Invoke(this, new FlyingStateChangedEventArgs(wasFlying, _isFlying));
                 }
                 catch (Exception ex)
                 {
@@ -523,14 +544,22 @@ public class FalconSharedMemoryService(ILogger<FalconSharedMemoryService> logger
         }
     }
 
-    // FlightData2 is optional, and only has currentTime from version 3 on. BMS updates it only in 3D and clears the
-    // Flying bit when the player leaves, so outside 3D currentTime is 0 or frozen at the last flight, and isn't
-    // reported. This uses the raw bit: the debounced state holds "flying" for a few reads after BMS leaves 3D.
+    // 3D state, see BmsIn3D.
+    private bool ReadIn3D()
+    {
+        byte? in3D = _lpIntellivibeBaseAddress != IntPtr.Zero
+            ? Marshal.ReadByte(_lpIntellivibeBaseAddress, BmsIn3D.OffsetIn3D)
+            : null;
+        uint hsiBits = BitConverter.ToUInt32(ReadBytes(_lpPrimaryBaseAddress, OFFSET_HSIBITS, 4), 0);
+        return BmsIn3D.IsIn3D(in3D, hsiBits);
+    }
+
+    // FlightData2 is optional, and only has currentTime from version 3 on. BMS updates it only in 3D, so outside 3D
+    // currentTime is 0 or frozen at the last flight, and isn't reported.
     private void ReadGameTime()
     {
         var gameTimeSeconds = -1;
-        if (_lpPrimaryBaseAddress != IntPtr.Zero && _lpFlightData2BaseAddress != IntPtr.Zero &&
-            (BitConverter.ToUInt32(ReadBytes(_lpPrimaryBaseAddress, OFFSET_HSIBITS, 4), 0) & HSI_FLYING_BIT) != 0 &&
+        if (_lpPrimaryBaseAddress != IntPtr.Zero && _lpFlightData2BaseAddress != IntPtr.Zero && IsFlying == true &&
             BitConverter.ToInt32(ReadBytes(_lpFlightData2BaseAddress, OFFSET2_VERSION_NUM, 4), 0) >= CURRENT_TIME_MIN_VERSION)
         {
             int currentTime = BitConverter.ToInt32(ReadBytes(_lpFlightData2BaseAddress, OFFSET2_CURRENT_TIME, 4), 0);
