@@ -18,7 +18,7 @@ static class Program
 
         if (args.Any(a => a is "-h" or "--help"))
         {
-            PrintHelp(version);
+            Help.Print(version);
             return;
         }
 
@@ -55,14 +55,14 @@ static class Program
 
         Log.Logger = loggerConfiguration.CreateLogger();
         Log.Information("OpenFreq Server {Version}", version);
-        SessionLog.DeleteOld(logsDirectory, TimeSpan.FromDays(30));
+        SessionLog.DeleteOld(logsDirectory, TimeSpan.FromDays(ServerConfig.LogMaxAge));
 
         try
         {
             Console.WriteLine($"OpenFreq Server {version} - Loading configuration...");
 
             // Load configuration
-            var config = LoadConfiguration();
+            var config = ServerConfig.LoadConfiguration();
             if (config == null)
             {
                 Console.WriteLine("Failed to load configuration. Exiting.");
@@ -178,27 +178,6 @@ static class Program
         }
     }
 
-    static void PrintHelp(string version)
-    {
-        Console.WriteLine($"""
-            OpenFreq Server {version}
-            Signaling and audio relay server for OpenFreq voice communication.
-
-            Usage: OpenFreq.Server [options]
-
-            Options:
-              -a, --headless  Run headless (no TUI), logs to console and file
-              -h, --help      Show this help and exit
-
-            Configuration:
-              Read from OpenFreq.Server.json next to the executable; a default
-              config is created on first run.
-
-            Each run writes a new log file in the logs/ directory.
-            At startup, the server deletes log files older than 30 days.
-            """);
-    }
-
     static void WaitForKeyBeforeExit(bool headlessMode)
     {
         // No interactive console in headless mode (and ReadKey throws when stdin is redirected)
@@ -207,52 +186,5 @@ static class Program
 
         Console.WriteLine("Press any key to exit...");
         Console.ReadKey(intercept: true);
-    }
-
-    static ServerConfig? LoadConfiguration()
-    {
-        var configPath = Path.Combine(
-            Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory,
-            "OpenFreq.Server.json");
-
-        try
-        {
-            if (!File.Exists(configPath))
-            {
-                return CreateDefaultConfiguration(configPath);
-            }
-
-            return ReadExistingConfiguration(configPath);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Error loading configuration");
-            return null;
-        }
-    }
-
-    private static ServerConfig CreateDefaultConfiguration(string configPath)
-    {
-        Log.Information("Configuration file not found at: {ConfigPath}, creating default", configPath);
-
-        var defaultConfig = new ServerConfig();
-        var json = Json.Json.Instance.Serialize(defaultConfig);
-        File.WriteAllText(configPath, json);
-        Log.Information("Default configuration created at: {ConfigPath}", configPath);
-        return defaultConfig;
-    }
-
-    private static ServerConfig? ReadExistingConfiguration(string configPath)
-    {
-        var configJson = File.ReadAllText(configPath);
-        var config = Json.Json.Instance.Deserialize<ServerConfig>(configJson);
-
-        if (config == null)
-        {
-            Log.Error("Failed to parse configuration file");
-            return null;
-        }
-
-        return config;
     }
 }
