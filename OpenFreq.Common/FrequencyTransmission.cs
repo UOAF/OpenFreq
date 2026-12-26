@@ -31,6 +31,19 @@ public class FrequencyTransmission
     [JsonPropertyName("ambient")]
     public AmbientNoiseType AmbientNoiseType { get; set; }
 
+    /// <summary>
+    /// Clear voice only: the ID of the vehicle that the speaker sits in, or "" on foot. Null if not known, also
+    /// because a server from before this field drops it.
+    /// </summary>
+    [JsonPropertyName("vehicle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Vehicle { get; set; }
+
+    /// <summary>Clear voice only: the speaker's head is outside the vehicle, in a roof hatch.</summary>
+    [JsonPropertyName("hatch")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool InHatch { get; set; }
+
     public FrequencyTransmission()
     {
     }

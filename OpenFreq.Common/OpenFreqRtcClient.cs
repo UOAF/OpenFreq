@@ -29,6 +29,7 @@ public class OpenFreqRtcClient : IRtcClient
 
     private RtpAudioReceiver? _rtpReceiver;
     private RtpAudioSender? _rtpSender;
+    private RtpAudioSender? _clearVoiceSender;
 
     // Connection state
     public string ServerIp { get; }
@@ -190,6 +191,7 @@ public class OpenFreqRtcClient : IRtcClient
             serverPort: AudioPort,
             clid: MyPeerId!
         );
+        _clearVoiceSender = new RtpAudioSender(_loggerFactory.CreateLogger<RtpAudioSender>(), _rtpSender);
 
         _rtpReceiver = new RtpAudioReceiver(_loggerFactory,
             udpClient: _rtpSender.UdpClient,
@@ -285,6 +287,10 @@ public class OpenFreqRtcClient : IRtcClient
 
     private void CleanupRtp()
     {
+        // Before the main sender, whose socket it uses.
+        _clearVoiceSender?.Dispose();
+        _clearVoiceSender = null;
+
         _rtpSender?.Dispose();
         _rtpSender = null;
 
@@ -448,6 +454,15 @@ public class OpenFreqRtcClient : IRtcClient
 
         _rtpSender?.SendAudio(pcmData, frequencyTransmissions);
     }
+
+    public void MarkClearVoiceStartTime() => _clearVoiceSender?.MarkTransmitStartTime();
+
+    public void SendClearVoice(Memory<short> pcmData, int roomKhz, Vector3 position, string? vehicle, bool inHatch) =>
+        _clearVoiceSender?.SendAudio(pcmData,
+        [
+            new FrequencyTransmission(roomKhz, txPowerWatts: 0, ppm: 0, position, velocity: null, in3d: true)
+                { Vehicle = vehicle, InHatch = inHatch }
+        ]);
 
 
     /// <summary>

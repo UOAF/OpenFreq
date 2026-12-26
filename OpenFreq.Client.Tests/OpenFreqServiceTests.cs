@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using OpenFreq.Common;
 using OpenFreqClient.Models;
 using OpenFreqClient.Services;
@@ -58,6 +59,42 @@ public class OpenFreqServiceTests
         Assert.Equal(IOpenFreqService.OpenFreqStatus.Authenticated, h.Service.Status);
         Assert.NotNull(seen);
         Assert.Equal(ConnectionState.Authenticated, seen!.State);
+    }
+
+    /// <summary>
+    /// Entering the world while the login is being handled: the server must end up with the newest mode, not with
+    /// the one the login handler read just before.
+    /// </summary>
+    [Fact]
+    public async Task ModeChangeDuringLogin_ServerGetsTheNewestModeLast()
+    {
+        var h = new ServiceHarness();
+        await h.InitializeAuthenticatedAsync();
+        h.Client.IsConnected.Returns(true);
+        var sent = new ConcurrentQueue<bool>();
+        var modeChange = Task.CompletedTask;
+        h.Client.SendModeUpdateAsync(Arg.Any<bool>()).Returns(call =>
+        {
+            var is3d = call.Arg<bool>();
+            if (!is3d)
+            {
+                // The login handler has read "lobby" and has not sent it yet when the mode changes on another thread.
+                modeChange = Task.Run(() =>
+                {
+                    h.Service.Apply3dAudioEffects = true;
+                    return h.Service.NotifyModeAsync();
+                });
+                modeChange.Wait(TimeSpan.FromMilliseconds(300));
+            }
+
+            sent.Enqueue(is3d);
+            return Task.CompletedTask;
+        });
+
+        h.Client.Authenticated += Raise.EventWith(new AuthenticationEventArgs("me", [], 9988));
+        await modeChange.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(sent.Last());
     }
 
     [Fact]

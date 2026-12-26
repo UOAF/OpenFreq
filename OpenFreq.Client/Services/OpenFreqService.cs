@@ -17,6 +17,7 @@ using FalconRadioService.Services;
 using ManagedBass;
 using Microsoft.Extensions.Logging;
 using OpenFreq.Client.Models;
+using OpenFreq.Client.Services.Interfaces;
 using OpenFreq.Client.Terrain;
 using OpenFreq.Common;
 using OpenFreq.Services.Acmi;
@@ -53,6 +54,8 @@ public class OpenFreqService : IOpenFreqService
     // before releasing it. The client sends messages in the order it's given them, so the server
     // sees them in the order they were decided.
     private readonly Lock _signalingLock = new();
+    /// <summary>Held while the game mode is read and queued for the server, so the newest mode is always sent last.</summary>
+    private readonly Lock _modeUpdateLock = new();
 
     private class TunedFrequencyData(RadioStationData radioStation)
     {
@@ -159,13 +162,30 @@ public class OpenFreqService : IOpenFreqService
     private readonly IRtcClientFactory _rtcClientFactory;
     private readonly IPlaybackServiceFactory _playbackServiceFactory;
     private readonly ISignalCalculatorFactory _signalCalculatorFactory;
+    private readonly IOpenFreqLinkService? _openFreqLinkService;
+    private readonly IGameAudioService? _gameAudio;
+    private readonly ClearVoice? _clearVoice; // OpenFreq Link only
+
+    // Whether this transmission carries the linked app's sound. Decided when it starts, on the record thread.
+    private volatile bool _mixingGameAudio;
 
     public OpenFreqService(IFalconSharedMemoryService falconSharedMemoryService,
         IFalconRadioSharedMemoryService falconRadioSharedMemoryService, ILogger<OpenFreqService> logger,
         ILoggerFactory loggerFactory, IAcmiClientService acmiClientService,
         IRtcClientFactory rtcClientFactory, IPlaybackServiceFactory playbackServiceFactory,
-        ISignalCalculatorFactory signalCalculatorFactory)
+        ISignalCalculatorFactory signalCalculatorFactory, IOpenFreqLinkService? openFreqLinkService = null,
+        IGameAudioService? gameAudio = null)
     {
+        _gameAudio = gameAudio;
+        _openFreqLinkService = openFreqLinkService;
+        if (_openFreqLinkService != null)
+        {
+            _openFreqLinkService.SessionChanged += OnOpenFreqLinkSessionChanged;
+            _openFreqLinkService.InWorldChanged += OnOpenFreqLinkClearVoiceChanged;
+            _openFreqLinkService.ClearVoiceChanged += OnOpenFreqLinkClearVoiceChanged;
+            _clearVoice = new ClearVoice(_openFreqLinkService, OpenFreqLinkPosition, logger);
+        }
+
         _falconSharedMemoryService = falconSharedMemoryService;
         _falconRadioSharedMemoryService = falconRadioSharedMemoryService;
         _logger = logger;
@@ -278,6 +298,18 @@ public class OpenFreqService : IOpenFreqService
         }
     } = 1.0;
 
+    public bool GameAudioEnabled
+    {
+        get => _gameAudio?.Enabled ?? false;
+        set => _gameAudio?.Enabled = value;
+    }
+
+    public double GameAudioLevel
+    {
+        get => _gameAudio?.Level ?? 1.0;
+        set => _gameAudio?.Level = value;
+    }
+
     /// <summary>When true, capture auto-starts on entering game mode (flight) and auto-stops on leaving it.</summary>
     public bool AutoRecordInGameMode { get; set; }
 
@@ -349,10 +381,14 @@ public class OpenFreqService : IOpenFreqService
         // GCI name. If Nickname is unavailable (ConnectionParameters reset between RCC close
         // and next poll), connect with an empty placeholder; UpdateDisplayNameAsync() will
         // push the real callsign immediately after authentication.
-        var myDisplayName =
-            settings.OwnPositionMode == IOpenFreqService.Mode.BMS
-                ? (_falconRadioSharedMemoryService.ConnectionParameters?.Nickname ?? string.Empty)
-                : settings.DisplayName;
+        // In OpenFreq Link mode, the linked app's callsign wins when it sends one.
+        var myDisplayName = settings.OwnPositionMode switch
+        {
+            IOpenFreqService.Mode.BMS => _falconRadioSharedMemoryService.ConnectionParameters?.Nickname ?? string.Empty,
+            IOpenFreqService.Mode.Link when !string.IsNullOrWhiteSpace(_openFreqLinkService?.Session?.Callsign) =>
+                _openFreqLinkService!.Session!.Callsign!,
+            _ => settings.DisplayName
+        };
         _ownDisplayName = myDisplayName;
 
         // Create client with server settings
@@ -491,6 +527,7 @@ public class OpenFreqService : IOpenFreqService
             // Drop any transmissions before closing the mic, since ending the last one re-evaluates
             // capture. The client goes away below, so there are no server stops to send.
             EndAllTransmissionsLocally();
+            _clearVoice?.Reset(_playbackService);
 
             // Stop continuous mic capture explicitly: client events are unsubscribed below
             // before the disconnect, so the event-driven close path won't run here.
@@ -668,6 +705,7 @@ public class OpenFreqService : IOpenFreqService
         AfterTransmissionsEnded(ended);
         await stops;
 
+        _clearVoice?.Reset(_playbackService);
         await _client.DisconnectAsync();
         lock (_signalingLock)
         {
@@ -746,6 +784,14 @@ public class OpenFreqService : IOpenFreqService
         if (radioStationData == null)
         {
             _logger.LogWarning("Not joining frequency {FrequencyKhz}, RadioStationData is null", frequencyKhz);
+            return;
+        }
+
+        if (frequencyKhz == ClearVoice.RoomKhz)
+        {
+            _logger.LogWarning("Not joining {FrequencyKhz}, it is reserved for clear voice", frequencyKhz);
+            OnFrequencyConnectionStatusChanged(frequencyKhz, Channel.ChannelConnectionStatus.Disconnected, slotId,
+                reason: "Reserved for clear voice");
             return;
         }
 
@@ -1021,11 +1067,14 @@ public class OpenFreqService : IOpenFreqService
 
     /// <summary>
     /// Whether the shared mic stream should currently be open. The mic is held open while
-    /// connected if either we're transmitting, or normalization is on (so the noise-floor
-    /// estimator can keep tracking the room between talk-spurts).
+    /// connected if either we're transmitting, clear voice listens for speech, or normalization
+    /// is on (so the noise-floor estimator can keep tracking the room between talk-spurts).
     /// </summary>
     private bool WantMicCapture =>
-        IsConnected && (MicNormalizationEnabled || !_transmissions.IsEmpty);
+        IsConnected && (MicNormalizationEnabled || !_transmissions.IsEmpty || _clearVoice is { IsActive: true });
+
+    // The mic opens and closes from the link's, the server connection's and the UI's threads.
+    private readonly Lock _micCaptureLock = new();
 
     /// <summary>
     /// Opens or closes the shared mic capture stream to match <see cref="WantMicCapture"/>.
@@ -1033,9 +1082,22 @@ public class OpenFreqService : IOpenFreqService
     /// </summary>
     private void UpdateMicCaptureState()
     {
-        if (WantMicCapture) StartMicCapture();
-        else StopMicCapture();
+        lock (_micCaptureLock)
+        {
+            if (WantMicCapture) StartMicCapture();
+            else StopMicCapture();
+        }
     }
+
+    /// <summary>Enters or leaves clear voice to match the link and the server connection.</summary>
+    private void UpdateClearVoice()
+    {
+        if (_clearVoice == null) return;
+        _clearVoice.Update(_client, _playbackService);
+        UpdateMicCaptureState();
+    }
+
+    private void OnOpenFreqLinkClearVoiceChanged(object? sender, bool on) => UpdateClearVoice();
 
     /// <summary>
     /// Opens the shared microphone capture stream if it isn't already running. The same stream
@@ -1044,6 +1106,7 @@ public class OpenFreqService : IOpenFreqService
     /// </summary>
     private bool StartMicCapture()
     {
+        using var _ = _micCaptureLock.EnterScope();
         if (_recordHandle != 0) return true;
 
         // RecordInit: Errors.Already is fine — AudioService.Init may have already done it.
@@ -1089,6 +1152,7 @@ public class OpenFreqService : IOpenFreqService
     /// </summary>
     private void StopMicCapture()
     {
+        using var _ = _micCaptureLock.EnterScope();
         if (_recordHandle == 0) return;
 
         // ChannelStop both stops *and* frees a recording channel — BASS has no ChannelFree, and
@@ -1103,12 +1167,19 @@ public class OpenFreqService : IOpenFreqService
         // spurt that was still in flight when capture went away (disconnect mid-transmission).
         LogTalkspurtLevel();
         _wasTransmitting = false;
+        _clearVoice?.OnMicStopped();
     }
 
-    public async Task NotifyModeAsync(bool is3d)
+    public Task NotifyModeAsync() => _client is { IsConnected: true } ? SendModeUpdateAsync() : Task.CompletedTask;
+
+    /// <summary>
+    /// Tells the server our current mode. The login handler and a mode change can call this at the same time from
+    /// different threads. Sending queues the message before it returns its task, so the lock keeps the order.
+    /// </summary>
+    private Task SendModeUpdateAsync()
     {
-        if (_client == null || !_client.IsConnected) return;
-        await _client.SendModeUpdateAsync(is3d);
+        lock (_modeUpdateLock)
+            return _client?.SendModeUpdateAsync(Apply3dAudioEffects) ?? Task.CompletedTask;
     }
 
     public async Task UpdateDisplayNameAsync(string newDisplayName)
@@ -1153,11 +1224,50 @@ public class OpenFreqService : IOpenFreqService
             case IOpenFreqService.Mode.GCI:
                 _falconSharedMemoryService.Stop();
                 break;
+            case IOpenFreqService.Mode.Link:
+                _acmiClientService.Stop();
+                _falconSharedMemoryService.Stop();
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(newMode), newMode, null);
         }
 
         OwnPositionMode = newMode;
+        if (newMode == IOpenFreqService.Mode.Link && _openFreqLinkService?.Session is { } session)
+            LoadOpenFreqLinkHeightmap(session);
+    }
+
+    private OpenFreq.Client.Models.OpenFreqLink.OpenFreqLinkTheater? _openFreqLinkTheater;
+
+    private void OnOpenFreqLinkSessionChanged(object? sender, OpenFreq.Client.Models.OpenFreqLink.OpenFreqLinkSession session)
+    {
+        if (OwnPositionMode != IOpenFreqService.Mode.Link) return;
+        // A new callsign (the linked app's tactical callsign, set when joining) renames us on the server at once.
+        if (!string.IsNullOrWhiteSpace(session.Callsign) && session.Callsign != _ownDisplayName)
+            _ = UpdateDisplayNameAsync(session.Callsign);
+        if (session.Theater != _openFreqLinkTheater)
+            LoadOpenFreqLinkHeightmap(session);
+    }
+
+    /// <summary>
+    /// Loads the terrain of the theater that the linked app shows. The linked app gives the folders already resolved.
+    /// For now we just assume that ALL heightmaps are in the BMS NT format.
+    /// </summary>
+    private void LoadOpenFreqLinkHeightmap(OpenFreq.Client.Models.OpenFreqLink.OpenFreqLinkSession session)
+    {
+        _openFreqLinkTheater = session.Theater;
+        if (session.Theater is not { } theater) return;
+        var files = TheaterTerrainFiles.FromNewTerrainDir(theater.NewTerrainDir,
+            string.IsNullOrEmpty(theater.ObjectDir) ? null : theater.ObjectDir);
+        if (!File.Exists(files.HeightmapPath))
+        {
+            _logger.LogError("Linked app theater {Theater}: no heightmap at {HeightmapPath}", theater.Name,
+                files.HeightmapPath);
+            return;
+        }
+
+        _logger.LogInformation("Linked app shows theater {Theater}", theater.Name);
+        _ = Task.Run(() => LoadHeightmap(files));
     }
 
     /// <summary>
@@ -1292,6 +1402,12 @@ public class OpenFreqService : IOpenFreqService
             // transmission end in between, and send audio tagged with no frequencies.
             var transmittingSlots = _transmissions.TransmittingSlots();
 
+            unsafe
+            {
+                _clearVoice?.OnMicAudio(new ReadOnlySpan<short>((void*)buffer, length / sizeof(short)),
+                    MicNormalizationEnabled, _client);
+            }
+
             // While not transmitting we keep the mic open purely so the normalizer can track
             // the room's noise floor. Feed those idle samples to the estimator and return —
             // nothing is sent, monitored, or recorded until PTT is held. This also freezes the
@@ -1318,71 +1434,10 @@ public class OpenFreqService : IOpenFreqService
                 return true;
             }
 
-            if (!_wasTransmitting)
-            {
-                _wasTransmitting = true;
-                _micNormalizer.BeginTalkspurt();
-            }
-
             // Copy audio data once
             short[] audioData = new short[length / 2];
             Marshal.Copy(buffer, audioData, 0, audioData.Length);
-
-            // Measure the raw mic before normalization and the buffer again after, so a capture
-            // that only ever delivers silence can be told apart from a normalizer that ducked the
-            // audio away. Both land in one log line when the talk-spurt ends.
-            AccumulateLevel(audioData, ref _txRawSumSquares, ref _txRawPeak);
-            _txRawClipped += CountFullScale(audioData);
-
-            // Normalize transmit level so loud/quiet mics land near a common
-            // reference. Applied before sidetone + send so the operator hears
-            // (and peers receive) the same normalized audio.
-            if (MicNormalizationEnabled)
-                _micNormalizer.Process(audioData, audioData.Length);
-
-            AccumulateLevel(audioData, ref _txSentSumSquares, ref _txSentPeak);
-            _txLevelSamples += audioData.Length;
-
-            // Convert mic to float once and fan out to sidetone (speaker loopback) and/or the
-            // session recording (own voice, rendered through radio FX downstream).
-            // Pre-allocated buffer avoids GC allocation on the hot audio path.
-            bool wantSidetone = _playbackService is { SidetoneEnabled: true };
-            bool wantRecord = _playbackService is { IsCapturing: true };
-            if (wantSidetone || wantRecord)
-            {
-                int n = audioData.Length;
-                if (n > _sidetonePushBuffer.Length)
-                    _sidetonePushBuffer = new float[n * 2];
-                for (int i = 0; i < n; i++)
-                    _sidetonePushBuffer[i] = audioData[i] / (float)short.MaxValue;
-                var span = _sidetonePushBuffer.AsSpan()[..n];
-                if (wantSidetone) _playbackService!.PushSidetone(span);
-                if (wantRecord) _playbackService!.PushOwnVoiceForRecording(span);
-            }
-
-            // Send to ALL active frequencies
-            var frequenciesData =
-                new List<(int frequencyKhz, double txPowerWatts, double ppm, Vector3? position, Vector3? velocity,
-                    AmbientNoiseType ambientNoiseType)>();
-
-            foreach (var (frequencyKhz, txSlotId) in transmittingSlots)
-            {
-                _tunedSlots.TryGetValue((frequencyKhz, txSlotId), out var radioStationData);
-                if (radioStationData == null)
-                {
-                    _logger.LogError($"Frequency {frequencyKhz} has no RadioStationData");
-                    continue;
-                }
-
-                var position = GetOwnPosition(frequencyKhz, txSlotId) ?? new Vector3(0, 0, 0);
-                var velocity = GetOwnVelocity(frequencyKhz, txSlotId);
-
-                frequenciesData.Add((frequencyKhz,
-                    radioStationData.RadioStation.Preset.TxPower_W, radioStationData.RadioStation.Ppm,
-                    position, velocity, radioStationData.RadioStation.Preset.AmbientNoiseType));
-            }
-
-            _client?.SendAudio(audioData, frequenciesData, Apply3dAudioEffects);
+            TransmitMic(audioData, transmittingSlots);
         }
         catch (Exception ex)
         {
@@ -1391,6 +1446,91 @@ public class OpenFreqService : IOpenFreqService
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Sends one buffer of microphone audio on every transmitting slot's frequency. Changes the buffer.
+    /// Called on the BASS record thread. Internal for tests.
+    /// </summary>
+    internal void TransmitMic(short[] audioData, IReadOnlyList<(int FrequencyKhz, Guid SlotId)> transmittingSlots)
+    {
+        if (!_wasTransmitting)
+        {
+            _wasTransmitting = true;
+            _micNormalizer.BeginTalkspurt();
+            _mixingGameAudio = CanMixGameAudio(transmittingSlots) && _gameAudio!.BeginTalkspurt();
+        }
+
+        // Measure the raw mic before normalization and the buffer again after, so a capture
+        // that only ever delivers silence can be told apart from a normalizer that ducked the
+        // audio away. Both land in one log line when the talk-spurt ends.
+        AccumulateLevel(audioData, ref _txRawSumSquares, ref _txRawPeak);
+        _txRawClipped += CountFullScale(audioData);
+
+        // Normalize transmit level so loud/quiet mics land near a common
+        // reference. Applied before sidetone + send so the operator hears
+        // (and peers receive) the same normalized audio.
+        if (MicNormalizationEnabled)
+            _micNormalizer.Process(audioData, audioData.Length);
+
+        AccumulateLevel(audioData, ref _txSentSumSquares, ref _txSentPeak);
+        _txLevelSamples += audioData.Length;
+
+        // Sidetone (speaker loopback) is the voice alone: the player hears the game directly.
+        if (_playbackService is { SidetoneEnabled: true })
+            _playbackService.PushSidetone(ToFloat(audioData));
+
+        // After the normalizer, so a loud battle doesn't turn the voice down.
+        if (_mixingGameAudio) _gameAudio!.Mix(audioData);
+
+        // The session recording gets what we send (rendered through radio FX downstream).
+        if (_playbackService is { IsCapturing: true })
+            _playbackService.PushOwnVoiceForRecording(ToFloat(audioData));
+
+        // Send to ALL active frequencies
+        var frequenciesData =
+            new List<(int frequencyKhz, double txPowerWatts, double ppm, Vector3? position, Vector3? velocity,
+                AmbientNoiseType ambientNoiseType)>();
+
+        foreach (var (frequencyKhz, txSlotId) in transmittingSlots)
+        {
+            _tunedSlots.TryGetValue((frequencyKhz, txSlotId), out var radioStationData);
+            if (radioStationData == null)
+            {
+                _logger.LogError($"Frequency {frequencyKhz} has no RadioStationData");
+                continue;
+            }
+
+            var position = GetOwnPosition(frequencyKhz, txSlotId) ?? new Vector3(0, 0, 0);
+            var velocity = GetOwnVelocity(frequencyKhz, txSlotId);
+
+            frequenciesData.Add((frequencyKhz,
+                radioStationData.RadioStation.Preset.TxPower_W, radioStationData.RadioStation.Ppm,
+                position, velocity, radioStationData.RadioStation.Preset.AmbientNoiseType));
+        }
+
+        _client?.SendAudio(audioData, frequenciesData, Apply3dAudioEffects);
+    }
+
+    /// <summary>
+    /// Whether every transmitting slot is a radio in the linked app. All frequencies share one audio stream, so
+    /// game sound can't go to only some of them.
+    /// </summary>
+    private bool CanMixGameAudio(IReadOnlyList<(int FrequencyKhz, Guid SlotId)> transmittingSlots) =>
+        _gameAudio != null && transmittingSlots.All(slot =>
+            _tunedSlots.TryGetValue(slot, out var tuned) &&
+            tuned.RadioStation.Type == RadioStationData.RadioStationType.OPENFREQLINK);
+
+    /// <summary>
+    /// The samples as floats, in a buffer that the next call reuses. This avoids GC allocation on the hot audio path.
+    /// </summary>
+    private ReadOnlySpan<float> ToFloat(short[] samples)
+    {
+        if (samples.Length > _sidetonePushBuffer.Length)
+            _sidetonePushBuffer = new float[samples.Length * 2];
+        for (int i = 0; i < samples.Length; i++)
+            _sidetonePushBuffer[i] = samples[i] / (float)short.MaxValue;
+        return _sidetonePushBuffer.AsSpan(0, samples.Length);
     }
 
     private Vector3? GetOwnPosition(int frequencyKhz, Guid slotId)
@@ -1411,6 +1551,9 @@ public class OpenFreqService : IOpenFreqService
                 return new Vector3(_heightmap.ToHeightmap(_falconSharedMemoryService.Position.X,
                     _falconSharedMemoryService.Position.Y, _falconSharedMemoryService.Position.Z));
 
+            case RadioStationData.RadioStationType.OPENFREQLINK:
+                return OpenFreqLinkPosition();
+
             case RadioStationData.RadioStationType.STATIONARY:
                 var position = tunedFrequencyData.RadioStation.Vector3;
                 return new Vector3(position.X, position.Y,
@@ -1428,6 +1571,13 @@ public class OpenFreqService : IOpenFreqService
                 return null;
         }
     }
+
+    /// <summary>
+    /// The linked app's antenna in heightmap coordinates. The app sends sim axes as they are (x north, y east, z down).
+    /// </summary>
+    private Vector3? OpenFreqLinkPosition() => _openFreqLinkService?.Pose is { } pose
+        ? new Vector3(_heightmap.ToHeightmap(pose.YFt, pose.XFt, -pose.ZFt))
+        : null;
 
     private Vector3? GetOwnVelocity(int frequencyKhz, Guid slotId)
     {
@@ -1453,6 +1603,15 @@ public class OpenFreqService : IOpenFreqService
                     bmsVel.X * feetToMeters, // East (swap X to second component)
                     bmsVel.Z * feetToMeters // Up (Z already inverted to Up in service)
                 );
+
+            case RadioStationData.RadioStationType.OPENFREQLINK:
+                if (_openFreqLinkService?.Pose is not { } openFreqLinkPose) return null;
+                const double openFreqLinkFeetToMeters = 0.3048;
+                // (north, east, down) ft/s to (north, east, up) m/s
+                return new Vector3(
+                    openFreqLinkPose.VxFps * openFreqLinkFeetToMeters,
+                    openFreqLinkPose.VyFps * openFreqLinkFeetToMeters,
+                    -openFreqLinkPose.VzFps * openFreqLinkFeetToMeters);
 
             case RadioStationData.RadioStationType.STATIONARY:
                 // we are stationary, duh
@@ -1521,6 +1680,9 @@ public class OpenFreqService : IOpenFreqService
             EndPeerPtts(_ => true, "we disconnected");
         }
 
+        if (e.State == ConnectionState.Disconnected) _clearVoice?.Reset(_playbackService);
+        else if (e.State == ConnectionState.Connected) UpdateClearVoice();
+
         // Open continuous capture once connected (for noise-floor tracking) / close it on drop.
         UpdateMicCaptureState();
 
@@ -1535,11 +1697,13 @@ public class OpenFreqService : IOpenFreqService
         // Push current mode to server immediately so it knows our Is3d state before
         // we join any channels — prevents the AllPeersStatus broadcast on join from
         // showing us in the wrong lobby/game section.
-        _ = _client?.SendModeUpdateAsync(Apply3dAudioEffects);
+        _ = SendModeUpdateAsync();
     }
 
     private void OnClientFrequencyJoined(object? sender, FrequencyJoinedEventArgs e)
     {
+        if (e.FrequencyKhz == ClearVoice.RoomKhz) return;
+
         FrequencyJoined?.Invoke(this, e);
         foreach (var peer in e.Peers)
             CreateAudioStreamForPeer(e.FrequencyKhz, peer.Id);
@@ -1562,6 +1726,8 @@ public class OpenFreqService : IOpenFreqService
 
     private void OnClientPeerJoined(object? sender, PeerEventArgs e)
     {
+        if (e.FrequencyKhz == ClearVoice.RoomKhz) return;
+
         CreateAudioStreamForPeer(e.FrequencyKhz, e.PeerId);
         PeerJoined?.Invoke(this, e);
     }
@@ -1594,6 +1760,12 @@ public class OpenFreqService : IOpenFreqService
 
     private void OnClientPeerLeft(object? sender, PeerEventArgs e)
     {
+        if (e.FrequencyKhz == ClearVoice.RoomKhz)
+        {
+            _clearVoice?.OnSpeakerLeft(e.PeerId, _playbackService);
+            return;
+        }
+
         // Remove stream when peer leaves
         if (_peerStreams.TryGetValue(e.PeerId, out var freqs))
         {
@@ -1706,9 +1878,13 @@ public class OpenFreqService : IOpenFreqService
     /// lock, which matters because callers can hold <see cref="_signalingLock"/> or the lock inside
     /// <see cref="_transmissions"/>.
     /// </summary>
-    private int? GameTimeSeconds() => OwnPositionMode == IOpenFreqService.Mode.BMS
-        ? _falconSharedMemoryService.GameTimeSeconds
-        : _acmiClientService.GameTimeSeconds;
+    private int? GameTimeSeconds() => OwnPositionMode switch
+    {
+        IOpenFreqService.Mode.BMS => _falconSharedMemoryService.GameTimeSeconds,
+        IOpenFreqService.Mode.GCI => _acmiClientService.GameTimeSeconds,
+        // The linked app does not send the game time.
+        _ => null
+    };
 
     /// <summary>
     /// Route received audio to playback service with RF effects
@@ -1732,6 +1908,12 @@ public class OpenFreqService : IOpenFreqService
 
         foreach (var frequencyTransmission in e.Metadata.Frequencies)
         {
+            if (frequencyTransmission.Khz == ClearVoice.RoomKhz)
+            {
+                _clearVoice?.OnSpeakerAudio(e.PeerId, e.AudioData.Span, frequencyTransmission, _playbackService);
+                continue;
+            }
+
             if (frequencyTransmission.In3d != Apply3dAudioEffects)
             {
                 _logger.LogDebug("Audio data received but not matching 3D settings - dropping");
@@ -2039,8 +2221,12 @@ public class OpenFreqService : IOpenFreqService
     private void OnPeerActivity(object? sender, PeerActivityEventArgs args) =>
         PeerActivityReceived?.Invoke(this, args);
 
-    private void OnAllPeersStatusUpdateReceived(object? sender, AllPeersStatusEventArgs args) =>
+    private void OnAllPeersStatusUpdateReceived(object? sender, AllPeersStatusEventArgs args)
+    {
+        // Not a frequency that anyone can tune.
+        args.AllPeers.Remove(ClearVoice.RoomKhz);
         AllPeersStatusChanged?.Invoke(this, args);
+    }
 
     public void Dispose()
     {
@@ -2057,6 +2243,13 @@ public class OpenFreqService : IOpenFreqService
         {
             _signalCalculator?.Dispose();
             _signalCalculator = null;
+        }
+
+        if (_openFreqLinkService != null)
+        {
+            _openFreqLinkService.SessionChanged -= OnOpenFreqLinkSessionChanged;
+            _openFreqLinkService.InWorldChanged -= OnOpenFreqLinkClearVoiceChanged;
+            _openFreqLinkService.ClearVoiceChanged -= OnOpenFreqLinkClearVoiceChanged;
         }
 
         _falconSharedMemoryService.FlyingStateChanged -= OnFlyingStateChanged;

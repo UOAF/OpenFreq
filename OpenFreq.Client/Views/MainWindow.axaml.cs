@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -53,6 +55,25 @@ public partial class MainWindow : Window
         // the address history is reachable by click alone.
         if (sender is AutoCompleteBox { ItemsSource: not null } box)
             box.IsDropDownOpen = true;
+    }
+
+    // FUGLY text changed guards here, need to force the port to an int
+    private void DigitsOnly_TextChanged(object? sender, TextChangedEventArgs e)
+    {
+        // Strip anything that is not 0-9, whether typed or pasted.
+        if (sender is not TextBox { Text: { } text } box) return;
+        var digits = new string(text.Where(char.IsAsciiDigit).ToArray());
+        if (digits == text) return;
+        var caret = box.CaretIndex - (text.Length - digits.Length);
+        box.Text = digits;
+        box.CaretIndex = Math.Clamp(caret, 0, digits.Length);
+    }
+
+    private void PortBox_LostFocus(object? sender, RoutedEventArgs e)
+    {
+        // Empty text cannot convert to int; show the current port again.
+        if (sender is TextBox { Text: null or "" } box && _viewModel != null)
+            box.Text = _viewModel.Settings.OpenFreqLinkPort.ToString();
     }
 
     protected override void OnClosing(WindowClosingEventArgs e)

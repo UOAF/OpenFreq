@@ -1,3 +1,4 @@
+using System;
 using FalconBmsDataService.Services;
 using FalconRadioService.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -36,6 +37,14 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IFalconSharedMemoryService, FalconSharedMemoryService>();
         services.AddSingleton<IFalconRadioSharedMemoryService, FalconRadioSharedMemoryService>();
         services.AddSingleton<IIvcMonitorService, IvcMonitorService>();
+        services.AddSingleton<OpenFreq.Client.Services.Interfaces.IOpenFreqLinkService, OpenFreqLinkService>();
+        if (OperatingSystem.IsWindows())
+            services.AddSingleton<IProcessAudioCapture, WindowsProcessAudioCapture>();
+        else if (OperatingSystem.IsLinux())
+            services.AddSingleton<IProcessAudioCapture, LinuxProcessAudioCapture>();
+        else
+            services.AddSingleton<IProcessAudioCapture, UnsupportedProcessAudioCapture>();
+        services.AddSingleton<IGameAudioService, GameAudioService>();
 
         // Register ViewModels
         services.AddSingleton<SettingsViewModel>();

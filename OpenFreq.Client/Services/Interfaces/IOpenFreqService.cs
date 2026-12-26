@@ -25,6 +25,12 @@ public interface IOpenFreqService : IDisposable
     double MasterVolume { get; set; }
     double AmbientNoiseVolume { get; set; }
 
+    /// <summary>OpenFreq Link mode: mix the linked app's sound into our radio transmissions.</summary>
+    bool GameAudioEnabled { get; set; }
+
+    /// <summary>How loud the linked app's sound is in our transmissions. 1 is the standard level.</summary>
+    double GameAudioLevel { get; set; }
+
     /// <summary>Where the combined capture mix goes when recording.</summary>
     enum CaptureSink
     {
@@ -84,7 +90,8 @@ public interface IOpenFreqService : IDisposable
     Task StartTransmissionAsync(int frequencyKhz, Guid slotId);
     Task StopTransmissionAsync(Guid slotId);
     Task UpdateDisplayNameAsync(string newDisplayName);
-    Task NotifyModeAsync(bool is3d);
+    /// <summary>Tells the server the current mode, <see cref="Apply3dAudioEffects"/>, when connected.</summary>
+    Task NotifyModeAsync();
 
     void SetVolume(int frequencyKhz, Guid slotId, float volumeValue);
     void SetPan(int frequencyKhz, Guid slotId, int pan);
@@ -118,6 +125,7 @@ public interface IOpenFreqService : IDisposable
     public enum Mode
     {
         GCI,
-        BMS
+        BMS,
+        Link
     }
 }
