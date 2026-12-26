@@ -208,7 +208,7 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         _logger.LogInformation("Game mode changed to {Mode}", value ? "In-game" : "Lobby");
         _openFreqService.Apply3dAudioEffects = value;
-        _ = _openFreqService.NotifyModeAsync(value);
+        _ = _openFreqService.NotifyModeAsync();
     }
 
     partial void OnConnectionModeChanged(IOpenFreqService.Mode value)

@@ -202,7 +202,7 @@ public sealed class RtpSourceContext : IDisposable
                     velocity: freq.Velocity,
                     in3d: freq.In3d,
                     ambientNoiseType: freq.AmbientNoiseType
-                ));
+                ) { Vehicle = freq.Vehicle, InHatch = freq.InHatch });
             }
         }
 

@@ -90,7 +90,8 @@ public interface IOpenFreqService : IDisposable
     Task StartTransmissionAsync(int frequencyKhz, Guid slotId);
     Task StopTransmissionAsync(Guid slotId);
     Task UpdateDisplayNameAsync(string newDisplayName);
-    Task NotifyModeAsync(bool is3d);
+    /// <summary>Tells the server the current mode, <see cref="Apply3dAudioEffects"/>, when connected.</summary>
+    Task NotifyModeAsync();
 
     void SetVolume(int frequencyKhz, Guid slotId, float volumeValue);
     void SetPan(int frequencyKhz, Guid slotId, int pan);

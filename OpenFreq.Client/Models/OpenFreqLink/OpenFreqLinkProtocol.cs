@@ -34,7 +34,11 @@ public sealed record OpenFreqLinkSlot(
 }
 
 /// <summary>The radio antenna in BMS sim coords: x north, y east, z down; feet and feet per second.</summary>
-public sealed record OpenFreqLinkPose(double XFt, double YFt, double ZFt, double VxFps, double VyFps, double VzFps);
+/// <param name="Vehicle">The vehicle the player sits in, the same ID for everyone in it. "" on foot, null if not known.</param>
+/// <param name="InHatch">The player's head is outside the vehicle, in a roof hatch.</param>
+/// <param name="YawDeg">Where the player looks, in degrees clockwise from north. Null from an app that doesn't send it.</param>
+public sealed record OpenFreqLinkPose(double XFt, double YFt, double ZFt, double VxFps, double VyFps, double VzFps,
+    double? YawDeg = null, string? Vehicle = null, bool InHatch = false);
 
 /// <summary>The linked app's answer to our hello.</summary>
 /// <param name="Pid">The linked app's process, for capturing its sound. Null from an app that doesn't send it.</param>
@@ -42,6 +46,12 @@ public sealed record OpenFreqLinkWelcome(int Protocol, string App, string Versio
 public sealed record OpenFreqLinkWorld(bool InWorld);
 public sealed record OpenFreqLinkRadios(List<OpenFreqLinkSlot> Slots);
 public sealed record OpenFreqLinkPtt(string Slot, bool Down);
+
+/// <summary>The player's switch for clear voice: talking in person to players nearby.</summary>
+public sealed record OpenFreqLinkClearVoice(bool On);
+
+/// <summary>Our answer: whether the player's voice is going out to players nearby right now.</summary>
+public sealed record OpenFreqLinkClearVoiceState(bool Sending);
 public sealed record OpenFreqLinkError(string Code, string Message);
 
 public sealed record OpenFreqLinkHello(int Protocol, string Client, string Version);
@@ -63,6 +73,8 @@ public sealed record OpenFreqLinkRx(string Slot, float Signal, string? Talker);
 [JsonSerializable(typeof(OpenFreqLinkRadios))]
 [JsonSerializable(typeof(OpenFreqLinkPtt))]
 [JsonSerializable(typeof(OpenFreqLinkPose))]
+[JsonSerializable(typeof(OpenFreqLinkClearVoice))]
+[JsonSerializable(typeof(OpenFreqLinkClearVoiceState))]
 [JsonSerializable(typeof(OpenFreqLinkError))]
 [JsonSerializable(typeof(OpenFreqLinkHello))]
 [JsonSerializable(typeof(OpenFreqLinkStatus))]
@@ -99,6 +111,7 @@ public static class OpenFreqLinkProtocol
             "radios" => Required(payload.Deserialize(context.OpenFreqLinkRadios)),
             "ptt" => Required(payload.Deserialize(context.OpenFreqLinkPtt)),
             "pose" => Required(payload.Deserialize(context.OpenFreqLinkPose)),
+            "clear_voice" => Required(payload.Deserialize(context.OpenFreqLinkClearVoice)),
             "error" => Required(payload.Deserialize(context.OpenFreqLinkError)),
             _ => null
         };
@@ -115,6 +128,9 @@ public static class OpenFreqLinkProtocol
 
     public static string Rx(OpenFreqLinkRx rx) =>
         Frame("rx", rx, OpenFreqLinkJsonContext.Default.OpenFreqLinkRx);
+
+    public static string ClearVoice(OpenFreqLinkClearVoiceState state) =>
+        Frame("clear_voice", state, OpenFreqLinkJsonContext.Default.OpenFreqLinkClearVoiceState);
 
     private static string Frame<T>(string type, T payload, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
     {

@@ -3,6 +3,7 @@ using FalconRadioService.Services;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenFreq.Client.Models;
+using OpenFreq.Client.Services.Interfaces;
 using OpenFreq.Common;
 using OpenFreq.Services.Acmi;
 using OpenFreqAudio;
@@ -35,8 +36,9 @@ internal sealed class ServiceHarness
     /// <param name="logger">The service's logger. Defaults to a null logger.</param>
     /// <param name="gameAudio">The linked app's sound. Defaults to none.</param>
     /// <param name="playback">Playback. Defaults to a substitute.</param>
+    /// <param name="link">The OpenFreq Link. Defaults to none.</param>
     public ServiceHarness(ILogger<OpenFreqService>? logger = null, IGameAudioService? gameAudio = null,
-        IPlaybackService? playback = null)
+        IPlaybackService? playback = null, IOpenFreqLinkService? link = null)
     {
         Playback = playback ?? Substitute.For<IPlaybackService>();
         var rtcFactory = Substitute.For<IRtcClientFactory>();
@@ -49,7 +51,7 @@ internal sealed class ServiceHarness
 
         Service = new OpenFreqService(
             Falcon, FalconRadio, logger ?? NullLogger<OpenFreqService>.Instance, NullLoggerFactory.Instance, Acmi,
-            rtcFactory, playbackFactory, SignalCalculatorFactory, gameAudio: gameAudio);
+            rtcFactory, playbackFactory, SignalCalculatorFactory, link, gameAudio);
     }
 
     /// <summary>Run Initialize() with sane defaults (GCI mode, device 0).</summary>

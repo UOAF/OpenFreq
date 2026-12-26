@@ -48,6 +48,17 @@ public interface IRtcClient : IDisposable
         List<(int frequencyKhz, double txPowerWatts, double ppm, Vector3? position, Vector3? velocity,
             AmbientNoiseType ambientNoiseType)> frequencies,
         bool in3d);
+
+    /// <summary>Call before the first <see cref="SendClearVoice"/> of each stretch of speech.</summary>
+    void MarkClearVoiceStartTime();
+
+    /// <summary>
+    /// Sends a voice that people near <paramref name="position"/> hear in person, on a room that we joined like a
+    /// frequency. It is a stream of its own, so it can run at the same time as <see cref="SendAudio"/>.
+    /// </summary>
+    /// <param name="vehicle">See <see cref="FrequencyTransmission.Vehicle"/>.</param>
+    /// <param name="inHatch">See <see cref="FrequencyTransmission.InHatch"/>.</param>
+    void SendClearVoice(Memory<short> pcmData, int roomKhz, Vector3 position, string? vehicle, bool inHatch);
 }
 
 /// <summary>

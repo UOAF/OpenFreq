@@ -37,6 +37,12 @@ public class OpenFreqLinkTests
             OpenFreqLinkProtocol.Parse(
                 """{"type":"pose","payload":{"x_ft":1,"y_ft":2,"z_ft":-3,"vx_fps":4,"vy_fps":5,"vz_fps":6}}"""));
 
+        Assert.Equal(new OpenFreqLinkPose(1, 2, -3, 4, 5, 6, 90.5, "7", true),
+            OpenFreqLinkProtocol.Parse(
+                """{"type":"pose","payload":{"x_ft":1,"y_ft":2,"z_ft":-3,"vx_fps":4,"vy_fps":5,"vz_fps":6,"yaw_deg":90.5,"vehicle":"7","in_hatch":true}}"""));
+        Assert.Equal(new OpenFreqLinkClearVoice(true),
+            OpenFreqLinkProtocol.Parse("""{"type":"clear_voice","payload":{"on":true}}"""));
+
         var session = (OpenFreqLinkSession)OpenFreqLinkProtocol.Parse(
             """{"type":"session","payload":{"callsign":null,"theater":{"name":"Korea KTO","new_terrain_dir":"/nt","object_dir":"/obj"}}}""")!;
         Assert.Null(session.Callsign);
@@ -64,6 +70,8 @@ public class OpenFreqLinkTests
             OpenFreqLinkProtocol.Rx(new OpenFreqLinkRx("prc117f", 0.5f, "VIPER 1")));
         Assert.Equal("""{"type":"status","payload":{"server":"authenticated","error":null,"display_name":"JAWS"}}""",
             OpenFreqLinkProtocol.Status(new OpenFreqLinkStatus("authenticated", null, "JAWS")));
+        Assert.Equal("""{"type":"clear_voice","payload":{"sending":true}}""",
+            OpenFreqLinkProtocol.ClearVoice(new OpenFreqLinkClearVoiceState(true)));
         Assert.StartsWith("""{"type":"hello","payload":{"protocol":1,"client":"OpenFreq",""",
             OpenFreqLinkProtocol.Hello("1.0.0"));
     }

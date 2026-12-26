@@ -54,6 +54,12 @@ public interface IPlaybackService
 
     void PushSidetone(ReadOnlySpan<float> samples);
     void PushOwnVoiceForRecording(ReadOnlySpan<float> samples);
+
+    /// <summary>Plays someone heard in person, without radio effects, at a level for each ear, muffled above
+    /// a cutoff (infinite for a voice in the open).</summary>
+    void PushClearVoice(string speakerId, ReadOnlySpan<short> audio, float left, float right, float cutoffHz);
+    void RemoveClearVoice(string speakerId);
+    void StopClearVoices();
 }
 
 /// <summary>Adapter forwarding <see cref="IPlaybackService"/> to a real <see cref="RadioPlayback"/>.</summary>
@@ -117,6 +123,11 @@ public sealed class RadioPlaybackAdapter : IPlaybackService
 
     public void PushSidetone(ReadOnlySpan<float> samples) => _inner.PushSidetone(samples);
     public void PushOwnVoiceForRecording(ReadOnlySpan<float> samples) => _inner.PushOwnVoiceForRecording(samples);
+
+    public void PushClearVoice(string speakerId, ReadOnlySpan<short> audio, float left, float right, float cutoffHz)
+        => _inner.PushClearVoice(speakerId, audio, left, right, cutoffHz);
+    public void RemoveClearVoice(string speakerId) => _inner.RemoveClearVoice(speakerId);
+    public void StopClearVoices() => _inner.StopClearVoices();
 }
 
 /// <summary>

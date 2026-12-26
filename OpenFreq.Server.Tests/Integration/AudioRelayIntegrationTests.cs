@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using OpenFreq.Common;
 using OpenFreq.Common.Rtp;
 
@@ -44,6 +45,54 @@ public class AudioRelayIntegrationTests
         Assert.Equal(4242u, received.Timestamp);          // timestamp preserved
         Assert.Equal(TestAudioClient.PayloadTypeOpus, received.PayloadType);
         Assert.Equal(RtpPacket.OpenFreqProfile, received.ExtensionProfile);
+    }
+
+    /// <summary>
+    /// The real sender with its second stream (clear voice): both come from one endpoint, at the same time.
+    /// </summary>
+    [Fact]
+    public async Task Relay_KeepsAClientsTwoStreamsApart()
+    {
+        const int room = 999_001;
+        using var harness = AudioServerHarness.Start();
+        using var bob = harness.AddClient("bob", Freq, room);
+        using var carol = harness.AddClient("carol", room);
+        harness.AddClient("alice", Freq, room).Dispose();
+        await RegisterEndpoint(bob);
+        await RegisterEndpoint(carol);
+
+        using var radio = new RtpAudioSender(NullLogger<RtpAudioSender>.Instance, "127.0.0.1", harness.Port, "alice");
+        using var voice = new RtpAudioSender(NullLogger<RtpAudioSender>.Instance, radio);
+        for (var i = 0; i < 3; i++)
+        {
+            radio.SendAudio(new short[960], [new FrequencyTransmission { Khz = Freq }]);
+            voice.SendAudio(new short[960], [new FrequencyTransmission { Khz = room, Position = new Vector3(1, 2, 3), Vehicle = "7", InHatch = true }]);
+        }
+
+        var heard = new List<(uint Ssrc, int Khz, ushort Sequence)>();
+        for (var i = 0; i < 6; i++)
+        {
+            var packet = await bob.ReceiveRtp();
+            Assert.NotNull(packet);
+            heard.Add((packet.Ssrc, Assert.Single(ParseMetadata(packet).Frequencies).Khz, packet.SequenceNumber));
+        }
+
+        var streams = heard.GroupBy(p => p.Ssrc).ToList();
+        Assert.Equal(2, streams.Count);
+        Assert.All(streams, s =>
+        {
+            Assert.Single(s.Select(p => p.Khz).Distinct());
+            Assert.Equal([1, 1], s.Zip(s.Skip(1), (a, b) => b.Sequence - a.Sequence));
+        });
+
+        // Someone who is only in the room doesn't get the radio.
+        for (var i = 0; i < 3; i++)
+        {
+            var transmission = Assert.Single(ParseMetadata((await carol.ReceiveRtp())!).Frequencies);
+            Assert.Equal((room, "7", true), (transmission.Khz, transmission.Vehicle, transmission.InHatch));
+        }
+
+        Assert.Null(await carol.ReceiveRtp(TimeSpan.FromMilliseconds(200)));
     }
 
     [Fact]

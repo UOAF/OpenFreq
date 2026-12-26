@@ -28,6 +28,14 @@ internal sealed class FakePlayback : IPlaybackService
     public void PushSidetone(ReadOnlySpan<float> samples) => Sidetone.AddRange(samples);
     public void PushOwnVoiceForRecording(ReadOnlySpan<float> samples) => OwnVoice.AddRange(samples);
 
+    public List<(string Speaker, short[] Audio, float Left, float Right, float CutoffHz)> ClearVoice { get; } = [];
+
+    public void PushClearVoice(string speakerId, ReadOnlySpan<short> audio, float left, float right,
+        float cutoffHz) => ClearVoice.Add((speakerId, audio.ToArray(), left, right, cutoffHz));
+
+    public void RemoveClearVoice(string speakerId) { }
+    public void StopClearVoices() { }
+
     public void Initialize() { }
     public void EnsureMasterStreamRunning() { }
     public void ChangeOutputDevice(int newDeviceIndex) { }

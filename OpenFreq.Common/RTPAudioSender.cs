@@ -20,6 +20,7 @@ public class RtpAudioSender : IDisposable
     private readonly ILogger<RtpAudioSender> _logger;
 
     private readonly UdpClient _udpClient;
+    private readonly bool _ownsUdpClient;
     public UdpClient UdpClient => _udpClient;
     private readonly IPEndPoint _serverEndpoint;
 
@@ -43,7 +44,7 @@ public class RtpAudioSender : IDisposable
     private readonly SyncRope<short> _sendQueue = new();
 
     private readonly Thread? _sendThread;
-    private readonly Timer _heartbeatTimer;
+    private readonly Timer? _heartbeatTimer;
 
     // Statistics
     private int _packetsSent = 0;
@@ -53,17 +54,32 @@ public class RtpAudioSender : IDisposable
     /// Create RTP audio sender
     /// </summary>
     public RtpAudioSender(ILogger<RtpAudioSender> logger, string serverHost, int serverPort, string clid)
+        : this(logger, new UdpClient(), true, new IPEndPoint(IPAddress.Parse(serverHost), serverPort), clid)
+    {
+        SendKeepalive();
+        _heartbeatTimer = new Timer(_ => SendKeepalive(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
+    }
+
+    /// <summary>
+    /// A second, independent audio stream of the same client. It sends from the socket of
+    /// <paramref name="main"/>, because the server knows a client by its one endpoint. Dispose it first.
+    /// </summary>
+    public RtpAudioSender(ILogger<RtpAudioSender> logger, RtpAudioSender main)
+        : this(logger, main._udpClient, false, main._serverEndpoint, main._clientId)
+    {
+    }
+
+    private RtpAudioSender(ILogger<RtpAudioSender> logger, UdpClient udpClient, bool ownsUdpClient,
+        IPEndPoint serverEndpoint, string clid)
     {
         _logger = logger;
-        _serverEndpoint = new IPEndPoint(IPAddress.Parse(serverHost), serverPort);
-        _udpClient = new UdpClient();
+        _serverEndpoint = serverEndpoint;
+        _udpClient = udpClient;
+        _ownsUdpClient = ownsUdpClient;
 
         // Generate unique SSRC (synchronization source identifier)
         _ssrc = (uint)Random.Shared.Next();
         _clientId = clid;
-
-        SendKeepalive();
-        _heartbeatTimer = new Timer(_ => SendKeepalive(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
 
         _opusEncoder.Bitrate = 24000;
         _opusEncoder.Complexity = 8;
@@ -75,7 +91,7 @@ public class RtpAudioSender : IDisposable
         _sendThread.Start();
 
         _logger.LogInformation("Initialized");
-        _logger.LogInformation("  Server: {ServerHost}:{ServerPort}", serverHost, serverPort);
+        _logger.LogInformation("  Server: {Server}", serverEndpoint);
         _logger.LogInformation("  SSRC: 0x{Ssrc:X8}", _ssrc);
     }
 
@@ -206,11 +222,10 @@ public class RtpAudioSender : IDisposable
 
     public void Dispose()
     {
-        _heartbeatTimer.Dispose();
+        _heartbeatTimer?.Dispose();
         _sendQueue.ClearAndClose(); // Sentinel kills the thread
         _sendThread?.Join();
-        _udpClient.Close();
-        _udpClient.Dispose();
+        if (_ownsUdpClient) _udpClient.Dispose();
         _opusEncoder?.Dispose();
 
         var stats = GetStatistics();

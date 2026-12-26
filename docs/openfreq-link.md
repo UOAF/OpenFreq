@@ -58,7 +58,8 @@ The server sends nothing before `hello`. If `protocol` is not 1, the server send
 | `world` | `in_world`: bool | after `welcome`, on change |
 | `radios` | `slots`: array of slots (below), always the complete list | after `welcome`, on change |
 | `ptt` | `slot`: id; `down`: bool | each press and release, in order; after the state for slots keyed at connect |
-| `pose` | `x_ft`, `y_ft`, `z_ft`, `vx_fps`, `vy_fps`, `vz_fps` | ≤ 10 Hz while `in_world` |
+| `pose` | `x_ft`, `y_ft`, `z_ft`, `vx_fps`, `vy_fps`, `vz_fps`, `yaw_deg`, `vehicle`, `in_hatch` (all three optional) | ≤ 10 Hz while `in_world` |
+| `clear_voice` | `on`: bool | on change; after the state if it is on at connect. Off until sent |
 | `error` | `code`, `message` | before a close caused by the client |
 
 A **slot** is one radio set:
@@ -79,6 +80,11 @@ second. It is the position of the radio's antenna, not the eye; OpenFreq adds no
 theater's terrain (from `session.theater`) is what OpenFreq's RF physics samples, so it must be the theater that
 OpenSpot shows.
 
+`yaw_deg` is where the player looks, in degrees clockwise from north. Without it, voices come from the
+middle. `vehicle` is a string ID of the vehicle the player sits in, the same for everyone in it, `""` on foot; leave
+it out if it isn't known. `in_hatch` is true while the player's head is outside that vehicle, in a roof hatch. Only
+clear voice uses these three.
+
 **World.** `in_world` is true while the observer is in the 3D world (gameplay, not menus or the connect screen).
 It is OpenFreq's *game mode* (`Is3dMode`): 3D audio with physics. Outside the world OpenFreq is in its lobby mode.
 
@@ -89,6 +95,7 @@ It is OpenFreq's *game mode* (`Is3dMode`): 3D audio with physics. Outside the wo
 | `hello` | `protocol`, `client`, `version` | first message |
 | `status` | `server`: `disconnected`, `connecting`, `connected` or `authenticated`; `error`: string or null; `display_name`: string or null | after `welcome`, on change |
 | `rx` | `slot`; `signal`: 0–1; `talker`: string or null | on change, ≤ 10 Hz per slot |
+| `clear_voice` | `sending`: bool, the player's voice is going out to players nearby | on change; false until sent |
 
 `rx.signal` is OpenFreq's received signal strength for the slot's frequency (0 when nothing is received, a few
 percent of noise while the squelch is open). `talker` is the display name of the peer being heard, or null. OpenSpot
@@ -116,6 +123,19 @@ shows `signal` on the radio's meter.
   OpenSpot mutes its own radio speech while the PTT is down, or it would be transmitted again. Users can turn game
   sound off or change its level in OpenFreq. Windows uses WASAPI process loopback (documented for build 20348 and
   later). Linux needs `pactl` and `parec` (pulseaudio-utils) with PulseAudio or pipewire-pulse.
+- **Clear voice.** Players of linked apps hear each other in person when they are within 40 m, without radio effects.
+  It works while linked, `in_world` and `clear_voice.on`; switched off, the player neither talks nor hears others. There
+  is no push-to-talk: OpenFreq sends the microphone while it hears speech, also during a radio transmission, so people
+  nearby hear that too. Everyone is in one room on the server, 999001, which works like a frequency of 999.001 MHz; an
+  existing server needs no update. Each listener sets the level by distance (6 dB less per doubling from 2 m, fading
+  out from 30 to 40 m) and the side by `yaw_deg`. Vehicles muffle: about -10 dB and dull above 1 kHz with one body in
+  between, -20 dB and 500 Hz between two vehicles, nothing inside the same one. Someone in the hatch counts as outside,
+  and is a little muffled to the people in the cabin. A server from before clear voice drops `vehicle`, and then
+  nothing is muffled. The range is applied by the listener, not by the server. OpenFreq
+  doesn't show the room and refuses to tune it as a frequency; versions before clear voice show it in their peer lists.
+  OpenSpot's switch is Settings → OpenFreq → Clear Voice, off at every start, and it counts as off while the player is
+  dead. `clear_voice.sending` lets the linked app show when the player is heard; OpenSpot
+  doesn't show it yet.
 - **Volume and squelch** apply to the slot's channel, as the BMS knobs do in BMS mode.
 - **Server connection.** OpenSpot decides, as BMS does in BMS mode. OpenFreq connects to `server.address` with
   `server.password` while `server.connect` is true, moves when the address or password changes, and disconnects when

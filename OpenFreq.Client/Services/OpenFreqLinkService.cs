@@ -38,6 +38,7 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
     public bool InWorld { get; private set; }
     public IReadOnlyList<OpenFreqLinkSlot> Slots => _slots;
     public OpenFreqLinkPose? Pose { get; private set; }
+    public bool ClearVoiceOn { get; private set; }
 
     public event EventHandler<bool>? ConnectionChanged;
     public event EventHandler<OpenFreqLinkSession>? SessionChanged;
@@ -46,6 +47,7 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
     public event EventHandler<bool>? InWorldChanged;
     public event EventHandler<IReadOnlyList<OpenFreqLinkSlot>>? SlotsChanged;
     public event EventHandler<OpenFreqLinkPtt>? PttChanged;
+    public event EventHandler<bool>? ClearVoiceChanged;
 
     public void Start()
     {
@@ -93,6 +95,11 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
         if (_lastRx.TryGetValue(rx.Slot, out var last) && last == rx) return;
         _lastRx[rx.Slot] = rx;
         _ = SendAsync(OpenFreqLinkProtocol.Rx(rx));
+    }
+
+    public void SendClearVoiceState(bool sending)
+    {
+        if (IsConnected) _ = SendAsync(OpenFreqLinkProtocol.ClearVoice(new OpenFreqLinkClearVoiceState(sending)));
     }
 
     private async Task RunAsync(CancellationToken token)
@@ -211,6 +218,11 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
             case OpenFreqLinkPose pose:
                 Pose = pose;
                 break;
+            case OpenFreqLinkClearVoice clearVoice:
+                if (clearVoice.On == ClearVoiceOn) break;
+                ClearVoiceOn = clearVoice.On;
+                ClearVoiceChanged?.Invoke(this, ClearVoiceOn);
+                break;
             case OpenFreqLinkError error:
                 logger.LogWarning("Linked app refused the link: {Code}: {Message}", error.Code, error.Message);
                 break;
@@ -228,6 +240,12 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
         ProcessId = null;
         Pose = null;
         _slots = [];
+        if (ClearVoiceOn)
+        {
+            ClearVoiceOn = false;
+            ClearVoiceChanged?.Invoke(this, false);
+        }
+
         if (InWorld)
         {
             InWorld = false;

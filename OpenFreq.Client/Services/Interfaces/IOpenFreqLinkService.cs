@@ -29,6 +29,9 @@ public interface IOpenFreqLinkService : IDisposable, ILifecycleService
     /// <summary>Latest antenna position; null outside the world or before the first pose.</summary>
     OpenFreqLinkPose? Pose { get; }
 
+    /// <summary>The player switched clear voice on in the linked app. False while not connected.</summary>
+    bool ClearVoiceOn { get; }
+
     event EventHandler<bool>? ConnectionChanged;
     event EventHandler<OpenFreqLinkSession>? SessionChanged;
 
@@ -40,10 +43,14 @@ public interface IOpenFreqLinkService : IDisposable, ILifecycleService
     event EventHandler<bool>? InWorldChanged;
     event EventHandler<IReadOnlyList<OpenFreqLinkSlot>>? SlotsChanged;
     event EventHandler<OpenFreqLinkPtt>? PttChanged;
+    event EventHandler<bool>? ClearVoiceChanged;
 
     /// <summary>Sent now if connected, and again after each reconnect.</summary>
     void SendStatus(OpenFreqLinkStatus status);
 
     /// <summary>Sent if connected and different from the last value sent for the slot.</summary>
     void SendRx(OpenFreqLinkRx rx);
+
+    /// <summary>Tells the linked app whether the player's clear voice is going out. Sent if connected.</summary>
+    void SendClearVoiceState(bool sending);
 }
