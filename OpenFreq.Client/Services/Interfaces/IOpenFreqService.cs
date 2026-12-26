@@ -25,6 +25,12 @@ public interface IOpenFreqService : IDisposable
     double MasterVolume { get; set; }
     double AmbientNoiseVolume { get; set; }
 
+    /// <summary>OpenFreq Link mode: mix the linked app's sound into our radio transmissions.</summary>
+    bool GameAudioEnabled { get; set; }
+
+    /// <summary>How loud the linked app's sound is in our transmissions. 1 is the standard level.</summary>
+    double GameAudioLevel { get; set; }
+
     /// <summary>Where the combined capture mix goes when recording.</summary>
     enum CaptureSink
     {

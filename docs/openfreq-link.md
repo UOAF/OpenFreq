@@ -42,7 +42,7 @@ protocol version. Removing or changing the meaning of a field needs protocol v2 
 ### Handshake
 
 1. Client → `hello` `{protocol: 1, client: "OpenFreq", version: "1.4.0"}`
-2. Server → `welcome` `{protocol: 1, app: "OpenSpot", version: "0.1.0"}`, then the full state at once:
+2. Server → `welcome` `{protocol: 1, app: "OpenSpot", version: "0.1.0", pid: 4242}`, then the full state at once:
    `session`, `server`, `world`, `radios`, a `ptt` press for each slot keyed right now and, while in the world, `pose`.
 
 The server sends nothing before `hello`. If `protocol` is not 1, the server sends
@@ -52,7 +52,7 @@ The server sends nothing before `hello`. If `protocol` is not 1, the server send
 
 | type | payload | when |
 | --- | --- | --- |
-| `welcome` | `protocol`, `app`, `version` | answer to `hello` |
+| `welcome` | `protocol`, `app`, `version`, `pid` (optional): process ID, for game sound | answer to `hello` |
 | `session` | `callsign`: string or null; `theater`: null or `{name, new_terrain_dir, object_dir}` (absolute paths) | after `welcome`, on change |
 | `server` | `connect`: bool; `address`: `host:port` or null; `password`: string | after `welcome`, on change |
 | `world` | `in_world`: bool | after `welcome`, on change |
@@ -108,6 +108,14 @@ shows `signal` on the radio's meter.
   tactical callsign from the connect screen (battalion callsign + 3, e.g. `STEEL 3`; updated on Join). OpenFreq
   connects under that name and renames itself on the server when it changes. Its own display name is used only
   while `callsign` is null.
+- **Game sound.** With `pid`, OpenFreq captures what that process plays and mixes it into radio transmissions as the
+  handset would pick it up: 300–3500 Hz, with a noise-cancelling microphone's response and quiet sounds faded out, so
+  mostly nearby gunfire, cracks and big explosions remain. It is lowered under the voice. It captures while linked, in
+  the world and with a slot `on`; the sound leaves the computer only while transmitting. The receiver applies the
+  station preset's sound to voice and game alike. If capture doesn't work, or without `pid`, the voice is sent alone.
+  OpenSpot mutes its own radio speech while the PTT is down, or it would be transmitted again. Users can turn game
+  sound off or change its level in OpenFreq. Windows uses WASAPI process loopback (documented for build 20348 and
+  later). Linux needs `pactl` and `parec` (pulseaudio-utils) with PulseAudio or pipewire-pulse.
 - **Volume and squelch** apply to the slot's channel, as the BMS knobs do in BMS mode.
 - **Server connection.** OpenSpot decides, as BMS does in BMS mode. OpenFreq connects to `server.address` with
   `server.password` while `server.connect` is true, moves when the address or password changes, and disconnects when

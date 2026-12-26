@@ -33,6 +33,7 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
 
     public bool IsConnected { get; private set; }
     public int Port { get; set; } = OpenFreqLinkProtocol.DefaultPort;
+    public int? ProcessId { get; private set; }
     public OpenFreqLinkSession? Session { get; private set; }
     public bool InWorld { get; private set; }
     public IReadOnlyList<OpenFreqLinkSlot> Slots => _slots;
@@ -180,6 +181,7 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
             case OpenFreqLinkWelcome welcome:
                 logger.LogInformation("Linked app {Version} accepted protocol {Protocol}", welcome.Version,
                     welcome.Protocol);
+                ProcessId = welcome.Pid;
                 IsConnected = true;
                 _lastRx.Clear();
                 ConnectionChanged?.Invoke(this, true);
@@ -223,6 +225,7 @@ public sealed class OpenFreqLinkService(ILogger<OpenFreqLinkService> logger) : I
     {
         var wasConnected = IsConnected;
         IsConnected = false;
+        ProcessId = null;
         Pose = null;
         _slots = [];
         if (InWorld)

@@ -21,7 +21,7 @@ namespace OpenFreq.Client.Tests;
 internal sealed class ServiceHarness
 {
     public IRtcClient Client { get; } = Substitute.For<IRtcClient>();
-    public IPlaybackService Playback { get; } = Substitute.For<IPlaybackService>();
+    public IPlaybackService Playback { get; }
     public ISignalCalculator SignalCalculator { get; } = Substitute.For<ISignalCalculator>();
     /// <summary>Gives <see cref="SignalCalculator"/> for any files, unless a test changes it</summary>
     public ISignalCalculatorFactory SignalCalculatorFactory { get; } = Substitute.For<ISignalCalculatorFactory>();
@@ -33,8 +33,12 @@ internal sealed class ServiceHarness
 
     /// <summary>Builds the service on fresh substitutes.</summary>
     /// <param name="logger">The service's logger. Defaults to a null logger.</param>
-    public ServiceHarness(ILogger<OpenFreqService>? logger = null)
+    /// <param name="gameAudio">The linked app's sound. Defaults to none.</param>
+    /// <param name="playback">Playback. Defaults to a substitute.</param>
+    public ServiceHarness(ILogger<OpenFreqService>? logger = null, IGameAudioService? gameAudio = null,
+        IPlaybackService? playback = null)
     {
+        Playback = playback ?? Substitute.For<IPlaybackService>();
         var rtcFactory = Substitute.For<IRtcClientFactory>();
         rtcFactory.Create(default!, default!, default!, default).ReturnsForAnyArgs(Client);
 
@@ -45,7 +49,7 @@ internal sealed class ServiceHarness
 
         Service = new OpenFreqService(
             Falcon, FalconRadio, logger ?? NullLogger<OpenFreqService>.Instance, NullLoggerFactory.Instance, Acmi,
-            rtcFactory, playbackFactory, SignalCalculatorFactory);
+            rtcFactory, playbackFactory, SignalCalculatorFactory, gameAudio: gameAudio);
     }
 
     /// <summary>Run Initialize() with sane defaults (GCI mode, device 0).</summary>

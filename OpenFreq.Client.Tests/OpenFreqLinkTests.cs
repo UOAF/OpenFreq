@@ -26,6 +26,9 @@ public class OpenFreqLinkTests
     {
         Assert.Equal(new OpenFreqLinkWelcome(1, "OpenSpot", "0.1.0"),
             OpenFreqLinkProtocol.Parse("""{"type":"welcome","payload":{"protocol":1,"app":"OpenSpot","version":"0.1.0"}}"""));
+        Assert.Equal(new OpenFreqLinkWelcome(1, "OpenSpot", "0.1.0", 4242),
+            OpenFreqLinkProtocol.Parse(
+                """{"type":"welcome","payload":{"protocol":1,"app":"OpenSpot","version":"0.1.0","pid":4242}}"""));
         Assert.Equal(new OpenFreqLinkWorld(true),
             OpenFreqLinkProtocol.Parse("""{"type":"world","payload":{"in_world":true}}"""));
         Assert.Equal(new OpenFreqLinkPtt("prc117f", true),

@@ -16,6 +16,9 @@ public interface IOpenFreqLinkService : IDisposable, ILifecycleService
     /// <summary>The linked app's port on 127.0.0.1. A change applies to the next connection attempt.</summary>
     int Port { get; set; }
 
+    /// <summary>The linked app's process ID; null while not connected, or if the app doesn't send it.</summary>
+    int? ProcessId { get; }
+
     OpenFreqLinkSession? Session { get; }
 
     /// <summary>The observer is in the linked app's 3D world: our game mode.</summary>

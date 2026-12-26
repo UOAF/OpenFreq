@@ -136,6 +136,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
     [ObservableProperty] public partial bool MicNormalizationEnabled { get; set; } = true;
     [ObservableProperty] public partial double SidetoneVolume { get; set; } = 0.4;
     [ObservableProperty] public partial double AmbientNoiseVolume { get; set; } = 1.0;
+    [ObservableProperty] public partial bool GameAudioEnabled { get; set; } = true;
+    [ObservableProperty] public partial double GameAudioLevel { get; set; } = 1.0;
     [ObservableProperty] public partial bool AutoRecordInGameMode { get; set; } = false;
     [ObservableProperty] public partial string RecordingPath { get; set; } = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "recordings");
     /// <summary>False = capture to file, True = stream the capture mix to a playback device.</summary>
@@ -433,6 +435,10 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
 
     partial void OnAmbientNoiseVolumeChanged(double value) => _openFreqService.AmbientNoiseVolume = value;
 
+    partial void OnGameAudioEnabledChanged(bool value) => _openFreqService.GameAudioEnabled = value;
+
+    partial void OnGameAudioLevelChanged(double value) => _openFreqService.GameAudioLevel = value;
+
     partial void OnAutoRecordInGameModeChanged(bool value) => _openFreqService.AutoRecordInGameMode = value;
 
     partial void OnRecordingPathChanged(string value) => _openFreqService.RecordingPath = value;
@@ -504,6 +510,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
         SidetoneVolume = settings.SidetoneVolume;
         MinimizeOnConnect = settings.MinimizeOnConnect;
         AmbientNoiseVolume = settings.AmbientNoiseVolume;
+        GameAudioEnabled = settings.GameAudioEnabled;
+        GameAudioLevel = settings.GameAudioLevel;
         AutoRecordInGameMode = settings.AutoRecordInGameMode;
         // Keep the computed default ("recordings" next to the exe) when no path was saved.
         if (!string.IsNullOrWhiteSpace(settings.RecordingPath))
@@ -697,6 +705,8 @@ public partial class SettingsViewModel : ViewModelBase, IDisposable
             SidetoneVolume = SidetoneVolume,
             MinimizeOnConnect = MinimizeOnConnect,
             AmbientNoiseVolume = AmbientNoiseVolume,
+            GameAudioEnabled = GameAudioEnabled,
+            GameAudioLevel = GameAudioLevel,
             AutoRecordInGameMode = AutoRecordInGameMode,
             RecordingPath = RecordingPath,
             CaptureSink = StreamToDevice

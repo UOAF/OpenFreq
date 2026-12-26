@@ -36,7 +36,9 @@ public sealed record OpenFreqLinkSlot(
 /// <summary>The radio antenna in BMS sim coords: x north, y east, z down; feet and feet per second.</summary>
 public sealed record OpenFreqLinkPose(double XFt, double YFt, double ZFt, double VxFps, double VyFps, double VzFps);
 
-public sealed record OpenFreqLinkWelcome(int Protocol, string App, string Version);
+/// <summary>The linked app's answer to our hello.</summary>
+/// <param name="Pid">The linked app's process, for capturing its sound. Null from an app that doesn't send it.</param>
+public sealed record OpenFreqLinkWelcome(int Protocol, string App, string Version, int? Pid = null);
 public sealed record OpenFreqLinkWorld(bool InWorld);
 public sealed record OpenFreqLinkRadios(List<OpenFreqLinkSlot> Slots);
 public sealed record OpenFreqLinkPtt(string Slot, bool Down);

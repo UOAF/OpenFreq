@@ -161,13 +161,19 @@ public class OpenFreqService : IOpenFreqService
     private readonly IPlaybackServiceFactory _playbackServiceFactory;
     private readonly ISignalCalculatorFactory _signalCalculatorFactory;
     private readonly IOpenFreqLinkService? _openFreqLinkService;
+    private readonly IGameAudioService? _gameAudio;
+
+    // Whether this transmission carries the linked app's sound. Decided when it starts, on the record thread.
+    private volatile bool _mixingGameAudio;
 
     public OpenFreqService(IFalconSharedMemoryService falconSharedMemoryService,
         IFalconRadioSharedMemoryService falconRadioSharedMemoryService, ILogger<OpenFreqService> logger,
         ILoggerFactory loggerFactory, IAcmiClientService acmiClientService,
         IRtcClientFactory rtcClientFactory, IPlaybackServiceFactory playbackServiceFactory,
-        ISignalCalculatorFactory signalCalculatorFactory, IOpenFreqLinkService? openFreqLinkService = null)
+        ISignalCalculatorFactory signalCalculatorFactory, IOpenFreqLinkService? openFreqLinkService = null,
+        IGameAudioService? gameAudio = null)
     {
+        _gameAudio = gameAudio;
         _openFreqLinkService = openFreqLinkService;
         if (_openFreqLinkService != null)
             _openFreqLinkService.SessionChanged += OnOpenFreqLinkSessionChanged;
@@ -282,6 +288,18 @@ public class OpenFreqService : IOpenFreqService
             if (_playbackService != null) _playbackService.AmbientNoiseVolume = (float)value;
         }
     } = 1.0;
+
+    public bool GameAudioEnabled
+    {
+        get => _gameAudio?.Enabled ?? false;
+        set => _gameAudio?.Enabled = value;
+    }
+
+    public double GameAudioLevel
+    {
+        get => _gameAudio?.Level ?? 1.0;
+        set => _gameAudio?.Level = value;
+    }
 
     /// <summary>When true, capture auto-starts on entering game mode (flight) and auto-stops on leaving it.</summary>
     public bool AutoRecordInGameMode { get; set; }
@@ -1366,71 +1384,10 @@ public class OpenFreqService : IOpenFreqService
                 return true;
             }
 
-            if (!_wasTransmitting)
-            {
-                _wasTransmitting = true;
-                _micNormalizer.BeginTalkspurt();
-            }
-
             // Copy audio data once
             short[] audioData = new short[length / 2];
             Marshal.Copy(buffer, audioData, 0, audioData.Length);
-
-            // Measure the raw mic before normalization and the buffer again after, so a capture
-            // that only ever delivers silence can be told apart from a normalizer that ducked the
-            // audio away. Both land in one log line when the talk-spurt ends.
-            AccumulateLevel(audioData, ref _txRawSumSquares, ref _txRawPeak);
-            _txRawClipped += CountFullScale(audioData);
-
-            // Normalize transmit level so loud/quiet mics land near a common
-            // reference. Applied before sidetone + send so the operator hears
-            // (and peers receive) the same normalized audio.
-            if (MicNormalizationEnabled)
-                _micNormalizer.Process(audioData, audioData.Length);
-
-            AccumulateLevel(audioData, ref _txSentSumSquares, ref _txSentPeak);
-            _txLevelSamples += audioData.Length;
-
-            // Convert mic to float once and fan out to sidetone (speaker loopback) and/or the
-            // session recording (own voice, rendered through radio FX downstream).
-            // Pre-allocated buffer avoids GC allocation on the hot audio path.
-            bool wantSidetone = _playbackService is { SidetoneEnabled: true };
-            bool wantRecord = _playbackService is { IsCapturing: true };
-            if (wantSidetone || wantRecord)
-            {
-                int n = audioData.Length;
-                if (n > _sidetonePushBuffer.Length)
-                    _sidetonePushBuffer = new float[n * 2];
-                for (int i = 0; i < n; i++)
-                    _sidetonePushBuffer[i] = audioData[i] / (float)short.MaxValue;
-                var span = _sidetonePushBuffer.AsSpan()[..n];
-                if (wantSidetone) _playbackService!.PushSidetone(span);
-                if (wantRecord) _playbackService!.PushOwnVoiceForRecording(span);
-            }
-
-            // Send to ALL active frequencies
-            var frequenciesData =
-                new List<(int frequencyKhz, double txPowerWatts, double ppm, Vector3? position, Vector3? velocity,
-                    AmbientNoiseType ambientNoiseType)>();
-
-            foreach (var (frequencyKhz, txSlotId) in transmittingSlots)
-            {
-                _tunedSlots.TryGetValue((frequencyKhz, txSlotId), out var radioStationData);
-                if (radioStationData == null)
-                {
-                    _logger.LogError($"Frequency {frequencyKhz} has no RadioStationData");
-                    continue;
-                }
-
-                var position = GetOwnPosition(frequencyKhz, txSlotId) ?? new Vector3(0, 0, 0);
-                var velocity = GetOwnVelocity(frequencyKhz, txSlotId);
-
-                frequenciesData.Add((frequencyKhz,
-                    radioStationData.RadioStation.Preset.TxPower_W, radioStationData.RadioStation.Ppm,
-                    position, velocity, radioStationData.RadioStation.Preset.AmbientNoiseType));
-            }
-
-            _client?.SendAudio(audioData, frequenciesData, Apply3dAudioEffects);
+            TransmitMic(audioData, transmittingSlots);
         }
         catch (Exception ex)
         {
@@ -1439,6 +1396,91 @@ public class OpenFreqService : IOpenFreqService
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Sends one buffer of microphone audio on every transmitting slot's frequency. Changes the buffer.
+    /// Called on the BASS record thread. Internal for tests.
+    /// </summary>
+    internal void TransmitMic(short[] audioData, IReadOnlyList<(int FrequencyKhz, Guid SlotId)> transmittingSlots)
+    {
+        if (!_wasTransmitting)
+        {
+            _wasTransmitting = true;
+            _micNormalizer.BeginTalkspurt();
+            _mixingGameAudio = CanMixGameAudio(transmittingSlots) && _gameAudio!.BeginTalkspurt();
+        }
+
+        // Measure the raw mic before normalization and the buffer again after, so a capture
+        // that only ever delivers silence can be told apart from a normalizer that ducked the
+        // audio away. Both land in one log line when the talk-spurt ends.
+        AccumulateLevel(audioData, ref _txRawSumSquares, ref _txRawPeak);
+        _txRawClipped += CountFullScale(audioData);
+
+        // Normalize transmit level so loud/quiet mics land near a common
+        // reference. Applied before sidetone + send so the operator hears
+        // (and peers receive) the same normalized audio.
+        if (MicNormalizationEnabled)
+            _micNormalizer.Process(audioData, audioData.Length);
+
+        AccumulateLevel(audioData, ref _txSentSumSquares, ref _txSentPeak);
+        _txLevelSamples += audioData.Length;
+
+        // Sidetone (speaker loopback) is the voice alone: the player hears the game directly.
+        if (_playbackService is { SidetoneEnabled: true })
+            _playbackService.PushSidetone(ToFloat(audioData));
+
+        // After the normalizer, so a loud battle doesn't turn the voice down.
+        if (_mixingGameAudio) _gameAudio!.Mix(audioData);
+
+        // The session recording gets what we send (rendered through radio FX downstream).
+        if (_playbackService is { IsCapturing: true })
+            _playbackService.PushOwnVoiceForRecording(ToFloat(audioData));
+
+        // Send to ALL active frequencies
+        var frequenciesData =
+            new List<(int frequencyKhz, double txPowerWatts, double ppm, Vector3? position, Vector3? velocity,
+                AmbientNoiseType ambientNoiseType)>();
+
+        foreach (var (frequencyKhz, txSlotId) in transmittingSlots)
+        {
+            _tunedSlots.TryGetValue((frequencyKhz, txSlotId), out var radioStationData);
+            if (radioStationData == null)
+            {
+                _logger.LogError($"Frequency {frequencyKhz} has no RadioStationData");
+                continue;
+            }
+
+            var position = GetOwnPosition(frequencyKhz, txSlotId) ?? new Vector3(0, 0, 0);
+            var velocity = GetOwnVelocity(frequencyKhz, txSlotId);
+
+            frequenciesData.Add((frequencyKhz,
+                radioStationData.RadioStation.Preset.TxPower_W, radioStationData.RadioStation.Ppm,
+                position, velocity, radioStationData.RadioStation.Preset.AmbientNoiseType));
+        }
+
+        _client?.SendAudio(audioData, frequenciesData, Apply3dAudioEffects);
+    }
+
+    /// <summary>
+    /// Whether every transmitting slot is a radio in the linked app. All frequencies share one audio stream, so
+    /// game sound can't go to only some of them.
+    /// </summary>
+    private bool CanMixGameAudio(IReadOnlyList<(int FrequencyKhz, Guid SlotId)> transmittingSlots) =>
+        _gameAudio != null && transmittingSlots.All(slot =>
+            _tunedSlots.TryGetValue(slot, out var tuned) &&
+            tuned.RadioStation.Type == RadioStationData.RadioStationType.OPENFREQLINK);
+
+    /// <summary>
+    /// The samples as floats, in a buffer that the next call reuses. This avoids GC allocation on the hot audio path.
+    /// </summary>
+    private ReadOnlySpan<float> ToFloat(short[] samples)
+    {
+        if (samples.Length > _sidetonePushBuffer.Length)
+            _sidetonePushBuffer = new float[samples.Length * 2];
+        for (int i = 0; i < samples.Length; i++)
+            _sidetonePushBuffer[i] = samples[i] / (float)short.MaxValue;
+        return _sidetonePushBuffer.AsSpan(0, samples.Length);
     }
 
     private Vector3? GetOwnPosition(int frequencyKhz, Guid slotId)

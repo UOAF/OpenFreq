@@ -627,6 +627,22 @@
                                                 IsSnapToTickEnabled="True"
                                                 Margin="0,0,0,12" />
 
+                                        <StackPanel IsVisible="{Binding Settings.ModeIsOpenFreqLink}"
+                                                    Margin="0,0,0,12">
+                                            <CheckBox Content="Send game sounds over the radio"
+                                                      IsChecked="{Binding Settings.GameAudioEnabled}" />
+                                            <StackPanel IsVisible="{Binding Settings.GameAudioEnabled}">
+                                                <TextBlock Classes="InputLabel" Margin="0,4,0,4">
+                                                    <Run Text="Game sound level: " />
+                                                    <Run Text="{Binding Settings.GameAudioLevel, StringFormat={}{0:P0}}" />
+                                                </TextBlock>
+                                                <Slider Minimum="0" Maximum="2"
+                                                        Value="{Binding Settings.GameAudioLevel}"
+                                                        TickFrequency="0.05"
+                                                        IsSnapToTickEnabled="True" />
+                                            </StackPanel>
+                                        </StackPanel>
+
                                         <CheckBox Content="Sidetone"
                                                   IsChecked="{Binding Settings.SidetoneEnabled}"
                                                   Margin="0,0,0,4" />
